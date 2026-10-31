@@ -51,6 +51,8 @@ jobs:
           chmod +x "$RUNNER_TEMP/omp-linux-x64"
       - name: E2E against real OMP (loopback fixture)
         if: matrix.os == 'ubuntu-latest' && matrix.node-version == 24
-        run: npm run test:e2e
+        run: |
+          npm install --global bun@1.4.4
+          npm run test:e2e
         env:
           OMP_BIN: ${{ runner.temp }}/omp-linux-x64

@@ -24,7 +24,7 @@ const SLOW_EVENT_FOR_SLOW = {
   agent: "reviewer",
   invocationKind: "task",
   modelRole: "@slow",
-  patterns: ["@slow"],
+  patterns: ["pool/slow"],
 };
 
 /** Patch the default `node:fs` export and push it into the ESM namespace. */
@@ -66,9 +66,22 @@ function makeHarness() {
   // ("setModel" / "setThinkingLevel:<level>").
   const order = [];
   const effortCalls = [];
+  const providers = [];
   const pi = {
     on: (event, handler) => {
-      handlers[event] = handler;
+      if (event !== "session_start") { handlers[event] = handler; return; }
+      handlers[event] = async (event, ctx) => {
+        if (!ctx.selectedPool) return handler(event, ctx);
+        const setter = pi.setModel;
+        const models = ctx.models;
+        let selecting = true;
+        if (setter) pi.setModel = (...args) => { selecting = false; return setter(...args); };
+        try {
+          return await handler(event, { ...ctx, models: { ...models, current: () => selecting ? { provider: "pool", id: ctx.selectedPool } : models.current?.() } });
+        } finally {
+          if (setter) pi.setModel = setter;
+        }
+      };
     },
     setModel: async (m) => {
       setModels.push(m);
@@ -78,6 +91,8 @@ function makeHarness() {
       effortCalls.push(level);
       order.push(`setThinkingLevel:${level}`);
     },
+    registerProvider: (name, config) => providers.push([name, config]),
+    unregisterProvider: (name) => providers.push([name, undefined]),
     logger: {
       info: (...a) => logs.push(["info", a.join(" ")]),
       warn: (...a) => logs.push(["warn", a.join(" ")]),
@@ -85,7 +100,7 @@ function makeHarness() {
       error: (...a) => logs.push(["error", a.join(" ")]),
     },
   };
-  return { handlers, logs, notified, setModels, order, effortCalls, pi };
+  return { handlers, logs, notified, setModels, providers, order, effortCalls, pi };
 }
 
 // The host applies a resolved `Model`, so assertions compare `provider/id`
@@ -123,6 +138,12 @@ function mainCtx(models, entries = [], header, notified = []) {
 }
 
 // A session header written well before this process: one that was loaded.
+function poolCtx(name, models, entries, header, notified) {
+  const ctx = mainCtx(models, entries, header, notified);
+  ctx.selectedPool = name;
+  return ctx;
+}
+
 function loadedHeader() {
   return { type: "session", id: "s1", timestamp: new Date(Date.now() - 3_600_000).toISOString() };
 }
@@ -146,11 +167,11 @@ describe("per-role round robin", () => {
     const picks = [];
     for (let i = 0; i < 4; i++) {
       const r = handlers.before_subagent_spawn(
-        { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["@slow"] },
+        { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["pool/slow"] },
         subCtx(models),
       );
       picks.push(headOf(r.model));
-      assert.match(r.note, /pool slow\[\d\/3\]: /);
+      assert.match(r.note, /pool\/slow\[\d\/3\]: /);
     }
     assert.deepEqual(picks, ["p/a", "p/b", "p/c", "p/a"]);
   });
@@ -161,11 +182,11 @@ describe("per-role round robin", () => {
     const models = makeModels(["p/a", "p/b"]);
     const ctx = subCtx(models);
     const r1 = handlers.before_subagent_spawn(
-      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["@slow"] }, ctx);
+      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["pool/slow"] }, ctx);
     const r2 = handlers.before_subagent_spawn(
-      { type: "before_subagent_spawn", agent: "scout", invocationKind: "eval", modelRole: "@slow", patterns: ["@slow"] }, ctx);
+      { type: "before_subagent_spawn", agent: "scout", invocationKind: "eval", modelRole: "@slow", patterns: ["pool/slow"] }, ctx);
     const r3 = handlers.before_subagent_spawn(
-      { type: "before_subagent_spawn", agent: "task", invocationKind: "task", modelRole: "@slow", patterns: ["@slow"] }, ctx);
+      { type: "before_subagent_spawn", agent: "task", invocationKind: "task", modelRole: "@slow", patterns: ["pool/slow"] }, ctx);
     assert.equal(headOf(r1.model), "p/a");
     assert.equal(headOf(r2.model), "p/b"); // agent name irrelevant
     assert.equal(headOf(r3.model), "p/a");
@@ -177,7 +198,7 @@ describe("per-role round robin", () => {
     assert.deepEqual(Object.keys(mod.getPools()), ["slow"]);
     const models = makeModels(["p/a", "p/b"]);
     const r = handlers.before_subagent_spawn(
-      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["@slow"] },
+      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["pool/slow"] },
       subCtx(models));
     assert.equal(headOf(r.model), "p/a");
   });
@@ -196,7 +217,7 @@ describe("per-role round robin", () => {
     const { pi, handlers } = makeHarness();
     mod.default(pi, { pools: { slow: ["p/a"] } });
     const r = handlers.before_subagent_spawn(
-      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@fast", patterns: ["@fast"] },
+      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@fast", patterns: ["pool/fast"] },
       subCtx(makeModels(["p/a"])));
     assert.equal(r, undefined);
     assert.deepEqual(mod.getCounters(), {});
@@ -217,13 +238,13 @@ describe("per-role round robin", () => {
     mod.default(pi, { pools: { slow: ["p/a", "p/missing"] } });
     const models = makeModels(["p/a"]); // p/missing not authenticated
     const r1 = handlers.before_subagent_spawn(
-      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["@slow"] },
+      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["pool/slow"] },
       subCtx(models));
     assert.equal(headOf(r1.model), "p/a"); // filtered, single survivor cycles
     mod.resetCounters();
     mod.configurePools({ pools: { slow: ["p/gone"] } });
     const r2 = handlers.before_subagent_spawn(
-      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["@slow"] },
+      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["pool/slow"] },
       subCtx(models));
     assert.equal(r2, undefined);
     assert.ok(logs.some(([l, m]) => l === "warn" && m.includes("empty pool")));
@@ -264,7 +285,7 @@ describe("per-role round robin", () => {
   it("keeps a stable phase when availability changes mid-cycle", () => {
     const { pi, handlers } = makeHarness();
     mod.default(pi, { pools: { slow: ["p/a", "p/b", "p/c"] } });
-    const ev = { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["@slow"] };
+    const ev = { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["pool/slow"] };
     let authenticated = ["p/a", "p/b"]; // p/c not authenticated yet
     const pick = () => headOf(handlers.before_subagent_spawn(ev, subCtx(makeModels(authenticated))).model);
 
@@ -282,11 +303,49 @@ describe("per-role round robin", () => {
     const { pi, handlers } = makeHarness();
     mod.default(pi, { pools: { slow: ["p/a", "p/b"] } });
     const models = makeModels(["p/a", "p/b"]);
-    const ev = { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["@slow"] };
+    const ev = { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["pool/slow"] };
     assert.equal(headOf(handlers.before_subagent_spawn(ev, subCtx(models)).model), "p/a");
     mod.resetCounters(); // restart: in-memory counters are gone
     assert.equal(headOf(handlers.before_subagent_spawn(ev, subCtx(models)).model), "p/a");
   });
+});
+
+describe("explicit pool selection", () => {
+  it("does not reroute a spawn that merely shares a role alias with a pool name", async () => {
+    // The old contract keyed pools by role, so a pool named `slow` silently
+    // overrode anything spawned as @slow. Only an explicit pool/<name> selects.
+    const { pi, handlers } = makeHarness();
+    mod.default(pi, { pools: { slow: ["p/a", "p/b"] } });
+    const models = makeModels(["p/a", "p/b"]);
+    for (const patterns of [["@slow"], ["p/real"]]) {
+      const r = await handlers.before_subagent_spawn(
+        { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns },
+        subCtx(models));
+      assert.equal(r, undefined, `${patterns[0]} must not be rerouted by pool slow`);
+    }
+    assert.deepEqual(mod.getCounters(), {}, "a non-pool spawn never advances a pool cursor");
+  });
+
+  it("carries a thinking suffix onto members that lack one", async () => {
+    const { pi, handlers } = makeHarness();
+    mod.default(pi, { pools: { slow: ["p/a", "p/b:low"] } });
+    const r = await handlers.before_subagent_spawn(
+      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", patterns: ["pool/slow:high"] },
+      subCtx(makeModels(["p/a", "p/b"])));
+    assert.deepEqual(r.model, ["p/a:high", "p/b:low"]);
+  });
+
+  it("lists the pick first, eligible members next, then the spawn's own fallbacks", async () => {
+    const { pi, handlers } = makeHarness();
+    mod.default(pi, { pools: { slow: ["p/a", "p/b", "p/c"] } });
+    const models = makeModels(["p/a", "p/c"]); // p/b is not authenticated
+    const ev = { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", patterns: ["pool/slow", "p/extra"] };
+    const first = await handlers.before_subagent_spawn(ev, subCtx(models));
+    assert.deepEqual(first.model, ["p/a", "p/c", "p/extra"]);
+    const second = await handlers.before_subagent_spawn(ev, subCtx(models));
+    assert.deepEqual(second.model, ["p/c", "p/a", "p/extra"]);
+  });
+
 });
 
 describe("bounded failover chain", () => {
@@ -299,7 +358,7 @@ describe("bounded failover chain", () => {
     const models = makeModels(["p/a", "p/b", "p/c", "p/d"]);
     const result = spawnSlow(handlers, models);
     assert.deepEqual(result.model, ["p/a", "p/b"], "one fallback slot by default, not the whole pool");
-    assert.equal(result.note, "pool slow[1/4]: p/a");
+    assert.equal(result.note, "pool/slow[1/4]: p/a");
   });
 
   it("restores the single-model return at 0", () => {
@@ -308,7 +367,7 @@ describe("bounded failover chain", () => {
     const models = makeModels(["p/a", "p/b", "p/c"]);
     const first = spawnSlow(handlers, models);
     assert.equal(first.model, "p/a", "0 restores the single-model return");
-    assert.equal(first.note, "pool slow[1/3]: p/a");
+    assert.equal(first.note, "pool/slow[1/3]: p/a");
     // The rotation still advances by exactly one per event.
     assert.equal(spawnSlow(handlers, models).model, "p/b");
   });
@@ -322,12 +381,12 @@ describe("bounded failover chain", () => {
     assert.deepEqual(Object.keys(mod.getPools()), ["maxFallbacks"]);
     assert.deepEqual(mod.getPools().maxFallbacks, ["p/a", "p/b"]);
     const r = handlers.before_subagent_spawn(
-      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@maxFallbacks", patterns: ["@maxFallbacks"] },
+      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@maxFallbacks", patterns: ["pool/maxFallbacks"] },
       subCtx(makeModels(["p/a", "p/b"])),
     );
     // Two pool entries, default cap 1: the picked slot plus one fallback.
     assert.deepEqual(r.model, ["p/a", "p/b"]);
-    assert.equal(r.note, "pool maxFallbacks[1/2]: p/a");
+    assert.equal(r.note, "pool/maxFallbacks[1/2]: p/a");
   });
 
   it("keeps a flat scalar maxFallbacks an option and preserves the slow single-model return", () => {
@@ -339,7 +398,7 @@ describe("bounded failover chain", () => {
     const models = makeModels(["p/a", "p/b"]);
     const first = spawnSlow(handlers, models);
     assert.equal(first.model, "p/a", "cap 0 keeps the slow role's single-model return");
-    assert.equal(first.note, "pool slow[1/2]: p/a");
+    assert.equal(first.note, "pool/slow[1/2]: p/a");
     // The rotation still advances by exactly one per event.
     assert.equal(spawnSlow(handlers, models).model, "p/b");
   });
@@ -412,7 +471,7 @@ describe("main-session rotation", () => {
     const { pi, handlers, setModels } = makeHarness();
     mod.default(pi, { pools: { slow: ["p/a", "p/b"], default: ["p/x", "p/y"] } });
     const models = makeModels(["p/a", "p/b", "p/x", "p/y"]);
-    const main = mainCtx(models, [], freshHeader());
+    const main = poolCtx("default", models, [], freshHeader());
     await handlers.session_start({ type: "session_start" }, main);
     await handlers.session_start({ type: "session_start" }, main);
     await handlers.session_start({ type: "session_start" }, main);
@@ -426,20 +485,20 @@ describe("main-session rotation", () => {
     assert.equal(setModels.length, n);
     // Subagent slow cycling is unaffected apart from shared counters on overlap.
     const r = handlers.before_subagent_spawn(
-      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["@slow"] },
+      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["pool/slow"] },
       subCtx(models),
     );
     assert.equal(headOf(r.model), "p/a");
   });
 
-  it("does not rotate when main-session rotation is disabled", async () => {
+  it("does not rotate a main session that selected an ordinary model", async () => {
     const { pi, handlers, setModels } = makeHarness();
     mod.default(pi, { pools: { default: ["p/x", "p/y"] }, enableMainSessionRotation: false });
     await handlers.session_start(
       { type: "session_start" },
-      mainCtx(makeModels(["p/x", "p/y"]), [], freshHeader()),
+      mainCtx(makeModels(["p/x", "p/y"], "p/x"), [], freshHeader()),
     );
-    assert.deepEqual(setModels, [], "enableMainSessionRotation:false keeps subagent cycling only");
+    assert.deepEqual(setModels, [], "ordinary model selection does not consume a pool");
   });
 
   it("does nothing when the main role pool is unconfigured", async () => {
@@ -449,7 +508,7 @@ describe("main-session rotation", () => {
     // lookup and return, not bail out at the novelty guard.
     await handlers.session_start(
       { type: "session_start" },
-      mainCtx(makeModels(["p/a"]), [], freshHeader()),
+      poolCtx("default", makeModels(["p/a"]), [], freshHeader()),
     );
     assert.deepEqual(setModels, []);
   });
@@ -457,7 +516,7 @@ describe("main-session rotation", () => {
   it("does not rotate a loaded/resumed main session", async () => {
     const { pi, handlers, setModels } = makeHarness();
     mod.default(pi, { pools: { default: ["p/x", "p/y"] } });
-    const resumed = mainCtx(makeModels(["p/x", "p/y"]), [
+    const resumed = poolCtx("default", makeModels(["p/x", "p/y"]), [
       { type: "message", message: { role: "user", content: "an earlier turn" } },
     ]);
     await handlers.session_start({ type: "session_start" }, resumed);
@@ -472,7 +531,7 @@ describe("main-session rotation", () => {
     // handlers sequentially in extension order. Alongside session_init, title,
     // mode and usage records, none of these are a conversation, so a new
     // session must still rotate.
-    const fresh = mainCtx(makeModels(["p/x", "p/y"]), [
+    const fresh = poolCtx("default", makeModels(["p/x", "p/y"]), [
       { type: "session_init", id: "e1" },
       { type: "custom", customType: "another-extension/state", data: { note: "startup" } },
       { type: "model_usage", purpose: "title", role: "tiny" },
@@ -486,7 +545,7 @@ describe("main-session rotation", () => {
   it("does not treat a tool result as a restored conversation", async () => {
     const { pi, handlers, setModels } = makeHarness();
     mod.default(pi, { pools: { default: ["p/x", "p/y"] } });
-    const fresh = mainCtx(makeModels(["p/x", "p/y"]), [
+    const fresh = poolCtx("default", makeModels(["p/x", "p/y"]), [
       { type: "message", message: { role: "toolResult", content: "output" } },
     ], freshHeader());
     await handlers.session_start({ type: "session_start" }, fresh);
@@ -501,7 +560,7 @@ describe("main-session rotation", () => {
     // here would overwrite the model the resume restored.
     const { pi, handlers, setModels } = makeHarness();
     mod.default(pi, { pools: { default: ["p/x", "p/y"] } });
-    const resumed = mainCtx(
+    const resumed = poolCtx("default",
       makeModels(["p/x", "p/y"]),
       [{ type: "session_init", id: "e1" }, { type: "model_change", model: "openai/gpt-5.2", id: "e2" }],
       loadedHeader()
@@ -520,7 +579,7 @@ describe("main-session rotation", () => {
       fs.writeFileSync(sessionFile, "");
       const { pi, handlers, setModels } = makeHarness();
       mod.default(pi, { pools: { default: ["p/x", "p/y"] } });
-      const ctx = mainCtx(makeModels(["p/x", "p/y"]), [{ type: "session_init", id: "e1" }], freshHeader());
+      const ctx = poolCtx("default", makeModels(["p/x", "p/y"]), [{ type: "session_init", id: "e1" }], freshHeader());
       ctx.sessionManager.getSessionFile = () => sessionFile; // present, and deliberately ignored
       await handlers.session_start({ type: "session_start" }, ctx);
       assert.deepEqual(appliedIds(setModels), ["p/x"], "a materialized transcript is not proof of a resume");
@@ -532,7 +591,7 @@ describe("main-session rotation", () => {
   it("does not rotate when neither the header nor the entries are readable", async () => {
     const { pi, handlers, setModels } = makeHarness();
     mod.default(pi, { pools: { default: ["p/x", "p/y"] } });
-    const ctx = mainCtx(makeModels(["p/x", "p/y"]));
+    const ctx = poolCtx("default", makeModels(["p/x", "p/y"]));
     ctx.sessionManager.getHeader = () => {
       throw new Error("unreadable");
     };
@@ -546,7 +605,7 @@ describe("main-session rotation", () => {
   it("does not rotate a session whose header timestamp is unusable", async () => {
     const { pi, handlers, setModels } = makeHarness();
     mod.default(pi, { pools: { default: ["p/x", "p/y"] } });
-    const ctx = mainCtx(makeModels(["p/x", "p/y"]), [{ type: "session_init", id: "e1" }], { timestamp: "not-a-date" });
+    const ctx = poolCtx("default", makeModels(["p/x", "p/y"]), [{ type: "session_init", id: "e1" }], { timestamp: "not-a-date" });
     await handlers.session_start({ type: "session_start" }, ctx);
     assert.deepEqual(setModels, [], "an unparseable header is unknown, not new");
   });
@@ -569,7 +628,7 @@ describe("main-session rotation", () => {
   it("applies the resolved model object and confirms the host took it", async () => {
     const { pi, handlers, setModels, logs, notified } = makeHarness();
     mod.default(pi, { pools: { default: ["p/x", "p/y"] } });
-    const ctx = mainCtx(makeModels(["p/x", "p/y"]), [{ type: "session_init" }], freshHeader(), notified);
+    const ctx = poolCtx("default", makeModels(["p/x", "p/y"]), [{ type: "session_init" }], freshHeader(), notified);
     // Model a host that really applies the model rather than one whose
     // `current()` cannot confirm anything, so the confirmation path is exercised
     // positively instead of being skipped.
@@ -597,7 +656,7 @@ describe("main-session rotation", () => {
     const { pi, handlers, logs, notified } = makeHarness();
     pi.setModel = async () => false; // the host's "no credential for that model"
     mod.default(pi, { pools: { default: ["p/x", "p/y"] } });
-    const ctx = mainCtx(makeModels(["p/x", "p/y"]), [{ type: "session_init" }], freshHeader(), notified);
+    const ctx = poolCtx("default", makeModels(["p/x", "p/y"]), [{ type: "session_init" }], freshHeader(), notified);
     await handlers.session_start({ type: "session_start" }, ctx);
     assert.ok(logs.some(([l, m]) => l === "warn" && m.includes("host refused")));
     assert.ok(!logs.some(([, m]) => m.includes("main session applied")), "a refusal is not a rotation");
@@ -607,15 +666,13 @@ describe("main-session rotation", () => {
   it("does not claim a rotation when the registry stops resolving the pick between choose and apply", async () => {
     const { pi, handlers, logs } = makeHarness();
     mod.default(pi, { pools: { default: ["p/x", "p/y"] } });
-    const ctx = mainCtx(makeModels(["p/x", "p/y"]), [{ type: "session_init" }], freshHeader());
-    // Filtering resolves each pool entry first, so the apply-time lookup is the
-    // third call. Failing only there exercises the defensive branch for a
-    // registry that changes under the handler; failing every call instead would
-    // never reach it, because an unresolvable pool is empty and returns early.
+    const ctx = poolCtx("default", makeModels(["p/x", "p/y"]), [{ type: "session_init" }], freshHeader());
+    // Publishing metadata and checking availability see the model. The lookup
+    // that applies the selected slot observes the model disappearing.
     const real = ctx.models.resolve.bind(ctx.models);
     let seen = 0;
     ctx.models.resolve = (spec) => {
-      seen += 1;
+      if (spec === "p/x") seen += 1;
       return seen <= 2 ? real(spec) : null; // null, not undefined: the host may report either
     };
     await handlers.session_start({ type: "session_start" }, ctx);
@@ -626,7 +683,7 @@ describe("main-session rotation", () => {
   it("tolerates a host that reports null instead of undefined, without claiming success", async () => {
     const { pi, handlers, logs, notified } = makeHarness();
     mod.default(pi, { pools: { default: ["p/x", "p/y"] } });
-    const ctx = mainCtx(makeModels(["p/x", "p/y"]), [{ type: "session_init" }], freshHeader(), notified);
+    const ctx = poolCtx("default", makeModels(["p/x", "p/y"]), [{ type: "session_init" }], freshHeader(), notified);
     // `current()` returning null after a successful apply must not throw, and it
     // is not evidence of success either: the host never confirmed the model, so
     // the outcome is reported as unconfirmed rather than as a completed rotation.
@@ -652,7 +709,7 @@ describe("main-session rotation", () => {
   it("warns when the session keeps a different model than requested", async () => {
     const { pi, handlers, logs } = makeHarness();
     mod.default(pi, { pools: { default: ["p/x", "p/y"] } });
-    const ctx = mainCtx(makeModels(["p/x", "p/y"]), [{ type: "session_init" }], freshHeader());
+    const ctx = poolCtx("default", makeModels(["p/x", "p/y"]), [{ type: "session_init" }], freshHeader());
     ctx.models.current = () => ({ provider: "other", id: "model" });
     await handlers.session_start({ type: "session_start" }, ctx);
     assert.ok(logs.some(([l, m]) => l === "warn" && m.includes("but the session reports")));
@@ -665,7 +722,7 @@ describe("main-session rotation", () => {
       throw new Error("boom");
     };
     mod.default(pi, { pools: { default: ["p/x", "p/y"] } });
-    const ctx = mainCtx(makeModels(["p/x", "p/y"]), [{ type: "session_init" }], freshHeader());
+    const ctx = poolCtx("default", makeModels(["p/x", "p/y"]), [{ type: "session_init" }], freshHeader());
     await handlers.session_start({ type: "session_start" }, ctx);
     assert.ok(logs.some(([l, m]) => l === "warn" && m.includes("threw; leaving model unchanged")));
   });
@@ -679,7 +736,7 @@ function tmpStateFile() {
 }
 
 describe("cross-process counter persistence (opt-in)", () => {
-  const ev = { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["@slow"] };
+  const ev = { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["pool/slow"] };
 
   function tmpStateFile() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mmm-"));
@@ -757,7 +814,7 @@ describe("cross-process counter persistence (opt-in)", () => {
       const { pi, handlers, setModels } = makeHarness();
       mod.default(pi, { pools: { default: ["p/x", "p/y"] }, persistCounters: true, stateFile: file });
       const models = makeModels(["p/x", "p/y"]);
-      const main = mainCtx(models, [], freshHeader());
+      const main = poolCtx("default", models, [], freshHeader());
       mod.resetCounters();
       await handlers.session_start({ type: "session_start" }, main);
       mod.resetCounters();
@@ -966,13 +1023,13 @@ describe("state file path resolution", () => {
 });
 
 describe("strict policy boundary", () => {
-  const ev = { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["@slow"] };
+  const ev = { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: "@slow", patterns: ["pool/slow"] };
 
   it("hard-blocks every role when strict is the boolean true", () => {
     const { pi, handlers } = makeHarness();
     mod.default(pi, { pools: { slow: ["p/gone"] }, strict: true });
     const r = handlers.before_subagent_spawn(ev, subCtx(makeModels(["p/other"])));
-    assert.deepEqual(r, { block: true, reason: "model-pool: no authenticated model available for role @slow" });
+    assert.deepEqual(r, { block: true, reason: "model-pool: no authenticated model available in pool/slow" });
   });
 
   it("does not hard-block when the registry read throws", () => {
@@ -1021,7 +1078,7 @@ describe("main-session acceptance gate", () => {
     const { dir, file } = tmpStateFile();
     try {
       mod.default(harness.pi, { pools: { default: ["p/a", "p/b"] }, persistCounters: true, stateFile: file });
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.deepEqual(mod.getCounters(), {});
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -1042,7 +1099,7 @@ describe("main-session acceptance gate", () => {
         persistCounters: true,
         stateFile: file,
       });
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.equal(calls, 1, "a throwing host is never retried");
       assert.deepEqual(mod.getCounters(), {});
       assert.equal(fs.existsSync(file), false);
@@ -1061,7 +1118,7 @@ describe("main-session acceptance gate", () => {
         persistCounters: true,
         stateFile: file,
       });
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.deepEqual(mod.getCounters(), {});
       assert.equal(fs.existsSync(file), false);
       assert.ok(harness.logs.some(([l, m]) => l === "warn" && m.includes("setModel")));
@@ -1080,7 +1137,7 @@ describe("main-session acceptance gate", () => {
         stateFile: file,
       });
       // `p/b` resolves but is absent from `list()`: not authenticated.
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a"]), [], freshHeader()));
       assert.deepEqual(harness.setModels, []);
       assert.deepEqual(mod.getCounters(), {});
       assert.equal(fs.existsSync(file), false);
@@ -1102,7 +1159,7 @@ describe("main-session acceptance gate", () => {
       models.list = () => {
         throw new Error("registry offline");
       };
-      await handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", models, [], freshHeader()));
       assert.deepEqual(harness.setModels, []);
       assert.deepEqual(mod.getCounters(), {});
       assert.ok(
@@ -1124,7 +1181,7 @@ describe("main-session acceptance gate", () => {
         stateFile: file,
       });
       // `current()` is undefined: the apply is unconfirmed, not a failure.
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.deepEqual(appliedIds(harness.setModels), ["p/a"]);
       assert.deepEqual(mod.getCounters(), { default: 1 });
       assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).counters.default, 1);
@@ -1148,7 +1205,7 @@ describe("main-session acceptance gate", () => {
       });
       // The seeded active model never changes, so applying `p/a` mismatches.
       const models = makeModels(["p/a", "p/b"], "p/b");
-      await handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", models, [], freshHeader()));
       assert.deepEqual(appliedIds(harness.setModels), ["p/a"]);
       assert.deepEqual(mod.getCounters(), {});
       assert.equal(fs.existsSync(file), false, "a mismatch writes no cursor");
@@ -1172,10 +1229,9 @@ describe("main-session acceptance gate", () => {
       };
       mod.default(harness.pi, {
         pools: { slow: ["p/a", "p/b"] },
-        mainSessionRole: "slow",
       });
       const models = makeModels(["p/a", "p/b"]);
-      const startup = handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      const startup = handleSessionStart(harness, poolCtx("slow", models, [], freshHeader()));
       await entered.promise;
       const spawn = harness.handlers.before_subagent_spawn(SLOW_EVENT_FOR_SLOW, subCtx(models));
       assert.equal(typeof spawn.then, "function", "a same-role spawn queues behind the startup turn");
@@ -1188,7 +1244,7 @@ describe("main-session acceptance gate", () => {
       await startup;
       const result = await spawn;
       assert.deepEqual(result.model, ["p/b", "p/a"], "the accepted pick consumed slot 0, chain complete");
-      assert.equal(result.note, "pool slow[2/2]: p/b");
+      assert.equal(result.note, "pool/slow[2/2]: p/b");
       assert.equal(setterEntered, 1, "the queued spawn never calls the setter");
       assert.deepEqual(mod.getCounters(), { slow: 0 });
     } finally {
@@ -1210,10 +1266,9 @@ describe("main-session acceptance gate", () => {
       };
       mod.default(harness.pi, {
         pools: { slow: ["p/a", "p/b"] },
-        mainSessionRole: "slow",
       });
       const models = makeModels(["p/a", "p/b"]);
-      const startup = handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      const startup = handleSessionStart(harness, poolCtx("slow", models, [], freshHeader()));
       await entered.promise;
       const spawn = harness.handlers.before_subagent_spawn(SLOW_EVENT_FOR_SLOW, subCtx(models));
       assert.equal(typeof spawn.then, "function", "a same-role spawn queues behind the startup turn");
@@ -1226,7 +1281,7 @@ describe("main-session acceptance gate", () => {
       await startup;
       const result = await spawn;
       assert.deepEqual(result.model, ["p/a", "p/b"], "a refusal consumed nothing, so the spawn sees slot 0");
-      assert.equal(result.note, "pool slow[1/2]: p/a");
+      assert.equal(result.note, "pool/slow[1/2]: p/a");
       assert.deepEqual(
         mod.getCounters(),
         { slow: 1 },
@@ -1251,20 +1306,19 @@ describe("main-session acceptance gate", () => {
       };
       mod.default(harness.pi, {
         pools: { slow: ["p/a", "p/b"], other: ["p/x"] },
-        mainSessionRole: "slow",
       });
       const models = makeModels(["p/a", "p/b", "p/x"]);
-      const startup = handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      const startup = handleSessionStart(harness, poolCtx("slow", models, [], freshHeader()));
       await entered.promise;
       // Inspected WITHOUT await: a plain result object here is the proof that
       // the unrelated role was not serialized behind another role's turn.
       const other = harness.handlers.before_subagent_spawn(
-        { type: "before_subagent_spawn", agent: "scout", invocationKind: "task", modelRole: "@other", patterns: ["@other"] },
+        { type: "before_subagent_spawn", agent: "scout", invocationKind: "task", modelRole: "@other", patterns: ["pool/other"] },
         subCtx(models),
       );
       assert.notEqual(typeof other.then, "function", "an unrelated role is dispatched synchronously");
       assert.equal(other.model, "p/x", "the unrelated role's chain is complete, read without await");
-      assert.equal(other.note, "pool other[1/1]: p/x");
+      assert.equal(other.note, "pool/other[1/1]: p/x");
       gate.resolve();
       await startup;
     } finally {
@@ -1308,7 +1362,7 @@ describe("main-session acceptance gate", () => {
         persistCounters: true,
         stateFile: file,
       });
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.equal(harness.setModels.length, 1, "the accepted model is applied exactly once");
       assert.deepEqual(mod.getCounters(), { default: 1 }, "the in-memory cursor mirrors the acceptance");
       assert.equal(attempts, 1, "a nonsharing error is attempted once, on every platform");
@@ -1352,9 +1406,8 @@ describe("main-session acceptance gate", () => {
         pools: { slow: ["p/a", "p/b"] },
         persistCounters: true,
         stateFile: file,
-        mainSessionRole: "slow",
       });
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("slow", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.equal(harness.setModels.length, 1, "the host accepted the pick before the write failed");
       assert.deepEqual(mod.getCounters(), { slow: 1 }, "the in-memory cursor mirrors the acceptance");
       assert.equal(attempts, 1, "a nonsharing error is attempted once");
@@ -1392,8 +1445,8 @@ describe("main-session acceptance gate", () => {
       });
       // Two fresh main sessions in ONE process: the second must not re-read the
       // stale state file and re-apply the slot the host already took.
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.deepEqual(appliedIds(harness.setModels), ["p/a", "p/b"]);
       assert.equal(fs.existsSync(file), false);
     } finally {
@@ -1420,13 +1473,13 @@ describe("main-session acceptance gate", () => {
         persistCounters: true,
         stateFile: file,
       });
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       failing = false;
       // The degraded role continues from the mirror, commits, and clears the mark.
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).counters.default, 0);
       // The next startup is back on the file's cursor.
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.deepEqual(appliedIds(harness.setModels), ["p/a", "p/b", "p/a"]);
     } finally {
       restore();
@@ -1453,8 +1506,8 @@ describe("main-session acceptance gate", () => {
         stateFile: file,
       });
       // Two failed commits: a was applied (mirror -> b), then b (mirror -> a).
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       // Another process now commits slot b for itself: the file moves to 1.
       fs.writeFileSync(
         file,
@@ -1464,7 +1517,7 @@ describe("main-session acceptance gate", () => {
       failing = false;
       // The mirror says "a" but the durable cursor says "b"; the durable write
       // wins, or this process would apply a slot someone else already took.
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.deepEqual(appliedIds(harness.setModels), ["p/a", "p/b", "p/b"]);
       assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).counters.default, 0);
     } finally {
@@ -1499,7 +1552,7 @@ describe("main-session acceptance gate", () => {
         stateFile: file,
       });
       // One failed commit: a was applied, mirror points at b, disk still says 0.
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.deepEqual(appliedIds(harness.setModels), ["p/a"]);
       // Another process commits a, then b: a full wrap puts the cursor back on
       // 0, but the bytes are new. Equality on the cursor would call this
@@ -1513,7 +1566,7 @@ describe("main-session acceptance gate", () => {
         "utf8",
       );
       failing = false;
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.deepEqual(appliedIds(harness.setModels), ["p/a", "p/a"]);
       assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).counters.default, 1);
     } finally {
@@ -1541,7 +1594,7 @@ describe("main-session acceptance gate", () => {
         persistCounters: true,
         stateFile: first.file,
       });
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       failing = false;
       // Rebind to a different file: its own cursor is 0, so the first pick must
       // be slot 0 again rather than the mirror from the previous file.
@@ -1550,7 +1603,7 @@ describe("main-session acceptance gate", () => {
         persistCounters: true,
         stateFile: second.file,
       });
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.deepEqual(appliedIds(harness.setModels), ["p/a", "p/a"]);
       assert.equal(JSON.parse(fs.readFileSync(second.file, "utf8")).counters.default, 1);
     } finally {
@@ -1586,7 +1639,7 @@ describe("main-session acceptance gate", () => {
         stateFile: file,
       });
       // Accepted a, durable write failed: mirror points at b, file still reads 0.
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.deepEqual(appliedIds(harness.setModels), ["p/a"]);
       // An external rewrite returns the cursor to 0 with new bytes.
       writeState(1);
@@ -1601,7 +1654,7 @@ describe("main-session acceptance gate", () => {
         harness.setModels.push(model);
         return false;
       };
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.deepEqual(appliedIds(harness.setModels), ["p/a", "p/a"], "the retry targets the rewritten disk cursor");
       // Now the durable write works: the rewritten file's cursor 0 wins and a
       // is applied again — b would mean the stale mirror survived the refusal.
@@ -1609,7 +1662,7 @@ describe("main-session acceptance gate", () => {
       harness.pi.setModel = async (model) => {
         harness.setModels.push(model);
       };
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.equal(appliedIds(harness.setModels).at(-1), "p/a");
       assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).counters.default, 1);
     } finally {
@@ -1631,19 +1684,18 @@ describe("main-session acceptance gate", () => {
         pools: { slow: ["p/a", "p/b"] },
         persistCounters: true,
         stateFile: file,
-        mainSessionRole: "slow",
       });
       const models = makeModels(["p/a", "p/b"]);
       // main: accept a, durable write fails -> counter mirrors 1.
-      await handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("slow", models, [], freshHeader()));
       // same-role spawn: its persisted attempt also fails and falls back to the
       // in-memory counter, which it advances to 0 and reports b.
       const spawn = await harness.handlers.before_subagent_spawn(SLOW_EVENT_FOR_SLOW, subCtx(models));
       assert.deepEqual(spawn?.model, ["p/b", "p/a"], "the spawned chain is complete");
-      assert.equal(spawn?.note, "pool slow[2/2]: p/b");
+      assert.equal(spawn?.note, "pool/slow[2/2]: p/b");
       // Next startup must follow that shared counter back to a. A private copy
       // of the mirror would still read 1 here and repeat b.
-      await handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("slow", models, [], freshHeader()));
       assert.deepEqual(appliedIds(harness.setModels), ["p/a", "p/a"]);
     } finally {
       restore();
@@ -1678,17 +1730,17 @@ describe("main-session acceptance gate", () => {
 
       mod.default(harness.pi, { pools, persistCounters: true, stateFile: a.file });
       // A: accept a, write fails -> A's mirror points at b.
-      await handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", models, [], freshHeader()));
 
       // Rebind to B: its own cursor 1 picks b and commits, moving the shared
       // role counter to 2.
       mod.configurePools({ pools, persistCounters: true, stateFile: b.file });
-      await handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", models, [], freshHeader()));
 
       // Back on A, whose bytes never changed: the mirror still says b, so the
       // shared counter's 2 must not reach c.
       mod.configurePools({ pools, persistCounters: true, stateFile: a.file });
-      await handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", models, [], freshHeader()));
 
       assert.deepEqual(appliedIds(harness.setModels), ["p/a", "p/b", "p/b"]);
       assert.equal(JSON.parse(fs.readFileSync(b.file, "utf8")).counters.default, 2);
@@ -1722,10 +1774,10 @@ describe("main-session acceptance gate", () => {
         stateFile: file,
       });
       // First turn commits, then fails to delete its own lock directory.
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.equal(failedOnce, true, "the release failure was exercised");
       const started = Date.now();
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       const elapsed = Date.now() - started;
       assert.ok(elapsed < 2_000, `the next turn waited ${elapsed}ms for a lock this process owns`);
       assert.deepEqual(appliedIds(harness.setModels), ["p/a", "p/b"]);
@@ -1754,17 +1806,16 @@ describe("main-session acceptance gate", () => {
         pools: { slow: ["p/a", "p/b"] },
         persistCounters: true,
         stateFile: file,
-        mainSessionRole: "slow",
       });
       const models = makeModels(["p/a", "p/b"]);
       // Accept a while the durable write fails: the mark mirrors b.
-      await handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("slow", models, [], freshHeader()));
       // Persistence recovers BEFORE the spawn: the spawn's own write will
       // succeed, so it must still read the mirror rather than the stale file.
       failing = false;
       const spawn = await harness.handlers.before_subagent_spawn(SLOW_EVENT_FOR_SLOW, subCtx(models));
       assert.deepEqual(spawn?.model, ["p/b", "p/a"], "the spawned chain is complete");
-      assert.equal(spawn?.note, "pool slow[2/2]: p/b");
+      assert.equal(spawn?.note, "pool/slow[2/2]: p/b");
       assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).counters.slow, 0);
       assert.equal(fs.existsSync(`${file}.lock`), false, "the lock is released");
     } finally {
@@ -1805,16 +1856,16 @@ describe("main-session acceptance gate", () => {
       });
       const models = makeModels(["p/a", "p/b"]);
       // 1: accepted a, durable write fails -> mirror points at b.
-      await handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", models, [], freshHeader()));
       // 2: the state read fails, so this startup falls back to memory and
       // applies b; the mirror must follow it to a.
       readFails = true;
-      await handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", models, [], freshHeader()));
       // 3: persistence recovers; the unchanged file still matches the mark, so
       // the mirrored a is next — not b again.
       readFails = false;
       renameFails = false;
-      await handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", models, [], freshHeader()));
       assert.deepEqual(appliedIds(harness.setModels), ["p/a", "p/b", "p/a"]);
       assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).counters.default, 1);
     } finally {
@@ -1844,7 +1895,7 @@ describe("main-session acceptance gate", () => {
         persistCounters: true,
         stateFile: file,
       });
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.equal(fs.readFileSync(victim, "utf8"), "do not overwrite me", "the symlink target is untouched");
       assert.equal(fs.lstatSync(backup).isSymbolicLink(), false, "the backup entry is a regular file now");
       assert.equal(JSON.parse(fs.readFileSync(backup, "utf8")).version, 1, "the backup holds the v1 bytes");
@@ -1868,10 +1919,9 @@ describe("main-session acceptance gate", () => {
         pools: { slow: ["p/a", "p/b"] },
         persistCounters: true,
         stateFile: first.file,
-        mainSessionRole: "slow",
       });
       const models = makeModels(["p/a", "p/b"]);
-      const startup = handleSessionStart(harness, mainCtx(models, [], freshHeader()));
+      const startup = handleSessionStart(harness, poolCtx("slow", models, [], freshHeader()));
       const spawn = harness.handlers.before_subagent_spawn(SLOW_EVENT_FOR_SLOW, subCtx(models));
       // A factory rebind lands while the spawn waits in the role queue.
       mod.configurePools({
@@ -1883,7 +1933,7 @@ describe("main-session acceptance gate", () => {
       await startup;
       const result = await spawn;
       assert.deepEqual(result.model, ["p/b", "p/a"], "the queued spawn still uses the pool it captured");
-      assert.equal(result.note, "pool slow[2/2]: p/b");
+      assert.equal(result.note, "pool/slow[2/2]: p/b");
       // The startup committed the slot b (cursor 1); the queued spawn then
       // consumed b and wrapped its captured file to 0. Had it followed the
       // rebind, this file would still read 1 and the new file would exist.
@@ -1939,7 +1989,7 @@ describe("main-session acceptance gate", () => {
         persistCounters: true,
         stateFile: file,
       });
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.ok(
         liveReads.length > 0 && liveReads.every((bytes) => bytes === seeded),
         "the seeded bytes remain readable after each failed attempt",
@@ -2007,7 +2057,7 @@ describe("main-session acceptance gate", () => {
         persistCounters: true,
         stateFile: file,
       });
-      await handleSessionStart(harness, mainCtx(makeModels(["p/a", "p/b"]), [], freshHeader()));
+      await handleSessionStart(harness, poolCtx("default", makeModels(["p/a", "p/b"]), [], freshHeader()));
       assert.equal(fs.readFileSync(file, "utf8"), before, "the live state file is never replaced or unlinked");
       assert.ok(
         liveReads.length > 0 && liveReads.every((bytes) => bytes === before),
@@ -2026,5 +2076,65 @@ describe("main-session acceptance gate", () => {
       restore();
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+function makeRichModels(entries) {
+  const find = (spec) => {
+    const t = String(spec).trim();
+    return entries.find((m) => m.id === t || `${m.provider}/${m.id}` === t);
+  };
+  return {
+    list: () => entries.map((m) => ({ ...m })),
+    current: () => undefined,
+    resolve: (spec) => {
+      const found = find(spec);
+      return found === undefined ? undefined : { ...found };
+    },
+  };
+}
+
+/** The last config published for `name` through `registerProvider`. */
+function providersFor(providers, name) {
+  let found;
+  for (const [registered, config] of providers) {
+    if (registered === name) found = config;
+  }
+  return found;
+}
+
+describe("published pool model metadata", () => {
+  it("prices a pool by its dearest member, so a paid call is never free", async () => {
+    const { pi, handlers, providers } = makeHarness();
+    mod.default(pi, { pools: { mixed: ["free/m1", "paid/m2"] } });
+    const models = makeRichModels([
+      { provider: "free", id: "m1", contextWindow: 200000, maxTokens: 8000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+      { provider: "paid", id: "m2", contextWindow: 100000, maxTokens: 4000, cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } },
+    ]);
+    await handlers.session_start({ type: "session_start" }, subCtx(models));
+    const published = providersFor(providers, mod.POOL_PROVIDER).models.find((m) => m.id === "mixed");
+    assert.deepEqual(published.cost, { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 });
+    assert.equal(published.contextWindow, 100000, "the smallest member limit is advertised");
+    assert.equal(published.maxTokens, 4000);
+  });
+
+  it("offers images only when every member accepts them", async () => {
+    const viaText = makeHarness();
+    mod.default(viaText.pi, { pools: { mixed: ["a/vision", "b/text"] } });
+    const mixedModels = makeRichModels([
+      { provider: "a", id: "vision", input: ["text", "image"], contextWindow: 1000, maxTokens: 100 },
+      { provider: "b", id: "text", input: ["text"], contextWindow: 1000, maxTokens: 100 },
+    ]);
+    await viaText.handlers.session_start({ type: "session_start" }, subCtx(mixedModels));
+    const mixed = providersFor(viaText.providers, mod.POOL_PROVIDER).models.find((m) => m.id === "mixed");
+    assert.deepEqual(mixed.input, ["text"], "one text-only member makes the pool text-only");
+
+    const allVision = makeHarness();
+    mod.default(allVision.pi, { pools: { eyes: ["a/vision"] } });
+    const visionModels = makeRichModels([
+      { provider: "a", id: "vision", input: ["text", "image"], contextWindow: 1000, maxTokens: 100 },
+    ]);
+    await allVision.handlers.session_start({ type: "session_start" }, subCtx(visionModels));
+    const eyes = providersFor(allVision.providers, mod.POOL_PROVIDER).models.find((m) => m.id === "eyes");
+    assert.deepEqual(eyes.input, ["text", "image"]);
   });
 });

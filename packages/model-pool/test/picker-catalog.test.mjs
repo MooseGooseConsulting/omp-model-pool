@@ -235,15 +235,16 @@ const REGISTRY = [
 const labelsOf = (call) => call[1].map((o) => (typeof o === "string" ? o : o.label));
 
 describe("/model-pool edit \u2014 selection only", () => {
-  it("offers OMP's roles, a curated model list and the model's thinking ladder, never an input box", async () => {
+  it("creates a named pool using the curated catalog and declared thinking ladder", async () => {
     fs.writeFileSync(path.join(agentDir, "config.yml"), CONFIG_YML);
     fs.writeFileSync(path.join(agentDir, "model-pool.json"), JSON.stringify({ pools: {} }));
     const host = createFakeHost();
     mod.default(host.pi);
     const models = host.models(REGISTRY);
 
-    host.pushSelect("Edit Role Pools");
-    host.pushSelect("@slow");
+    host.pushSelect("Edit Pools");
+    host.pushSelect("New pool\u2026");
+    host.pushInput("slow");
     host.pushSelect("Add model\u2026");
     host.pushSelect("anthropic/claude-opus-5-5");
     host.pushSelect("max");
@@ -256,15 +257,12 @@ describe("/model-pool edit \u2014 selection only", () => {
     host.pushSelect("Back"); // role list -> close
     await host.command.options.handler("", host.mainCtx(models));
 
-    assert.equal(host.calls.input.length, 0, "no text input was requested");
+    assert.equal(host.calls.input.length, 1, "only the new pool name was typed");
     assert.equal(host.queues.select.length, 0, "every scripted choice was consumed in order");
 
     const [, rolePicker] = [host.calls.select[0], host.calls.select[1]];
     const roleLabels = labelsOf(rolePicker);
-    assert.deepEqual(roleLabels.slice(0, 3), ["@default", "@slow", "@ChatGPTFast"]);
-    assert.ok(roleLabels.includes("@memory") && roleLabels.includes("@image"), "built-in OMP roles are included");
-    assert.deepEqual(roleLabels.slice(-2), ["New role\u2026", "Back"]);
-    assert.ok(rolePicker[1].every((o) => o.description !== undefined));
+    assert.deepEqual(roleLabels, ["New pool\u2026", "Back"]);
 
     const firstModelList = labelsOf(host.calls.select[3]);
     assert.deepEqual(firstModelList, ["anthropic/claude-opus-5-5", "devin/swe-2-flash"]);
@@ -280,7 +278,8 @@ describe("/model-pool edit \u2014 selection only", () => {
     fs.writeFileSync(path.join(agentDir, "model-pool.json"), JSON.stringify({ pools: {} }));
     const host = createFakeHost();
     mod.default(host.pi);
-    host.pushSelect("@slow");
+    host.pushSelect("New pool\u2026");
+    host.pushInput("slow");
     host.pushSelect("Add model\u2026");
     host.pushSelect(undefined);
     host.pushSelect("Back");
@@ -301,7 +300,7 @@ describe("/model-pool edit \u2014 selection only", () => {
     fs.writeFileSync(path.join(agentDir, "model-pool.json"), JSON.stringify({ pools: {} }));
     const host = createFakeHost();
     mod.default(host.pi);
-    host.pushSelect("New role\u2026");
+    host.pushSelect("New pool\u2026");
     host.pushInput("slow");
     host.pushSelect("Add model\u2026");
     host.pushSelect("Back");
@@ -420,7 +419,7 @@ describe("scripting subcommands", () => {
     assert.ok(help.includes("Scripting subcommands (for agents"));
     host.pushSelect(undefined);
     await run(host, "");
-    assert.deepEqual(labelsOf(host.calls.select[0]), ["Switch Current Model", "Edit Role Pools", "Status", "Doctor", "Help"]);
+    assert.deepEqual(labelsOf(host.calls.select[0]), ["Switch Current Model", "Edit Pools", "Status", "Doctor", "Help"]);
   });
 });
 
@@ -648,27 +647,16 @@ describe("review regressions", () => {
     assert.deepEqual({ ...mod.getPools() }, { slow: ["p/a:high,p/b"] }, "a valid fallback list is kept intact");
   });
 
-  it("offers New role\u2026 only when the host can take typed input", async () => {
-    fs.writeFileSync(path.join(agentDir, "model-pool.json"), JSON.stringify({ pools: {} }));
+  it("offers New pool… only when the host can take typed input", async () => {
+    fs.writeFileSync(path.join(agentDir, "model-pool.json"), JSON.stringify({ pools: { slow: ["p/a"] } }));
     const host = createFakeHost();
     mod.default(host.pi);
     host.pushSelect("Back");
     const ui = { ...host.ui, input: undefined };
     await host.command.options.handler("edit", host.mainCtx(host.models(["p/a"]), { ui }));
     const labels = labelsOf(host.calls.select[0]);
-    assert.ok(!labels.includes("New role\u2026"), "no text input: no New role action");
-    assert.ok(labels.includes("@default"), "built-in roles stay selectable");
-  });
-
-  it("explains that a model-kind role cannot be filled from the chat-only model list", async () => {
-    fs.writeFileSync(path.join(agentDir, "model-pool.json"), JSON.stringify({ pools: {} }));
-    const host = createFakeHost();
-    mod.default(host.pi);
-    host.pushSelect("Add model\u2026");
-    host.pushSelect("Back");
-    host.pushSelect("Back");
-    await host.command.options.handler("edit image", host.mainCtx(host.models(["p/a"])));
-    assert.ok(host.notified.some(([msg]) => msg.includes("chat models only") && msg.includes("@image")));
+    assert.ok(!labels.includes("New pool…"), "no text input: no New pool action");
+    assert.ok(labels.includes("pool/slow"), "existing pools stay selectable");
   });
 
   it("changes the thinking level of a bare literal colon id (b:high) without losing the literal", async () => {

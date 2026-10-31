@@ -96,7 +96,7 @@ if (gated) {
   };
 }
 
-mod.default(pi, { pools: { [role]: models }, persistCounters: persist, stateFile, mainSessionRole: role });
+mod.default(pi, { pools: { [role]: models }, persistCounters: persist, stateFile });
 
 const parsed = models.map((s) => {
   const i = s.indexOf("/");
@@ -106,7 +106,7 @@ const ctx = {
   agent: { kind: "sub", name: "task", id: "1" },
   models: {
     list: () => parsed.map((m) => ({ ...m })),
-    current: () => undefined,
+    current: () => acceptedModel ?? { provider: "pool", id: role },
     resolve: (spec) => {
       const t = String(spec).trim();
       if (t.startsWith("@")) return undefined;
@@ -116,7 +116,7 @@ const ctx = {
   },
   ui: { notify: () => {} },
 };
-const event = { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: `@${role}`, patterns: [`@${role}`] };
+const event = { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", modelRole: `@${role}`, patterns: [`pool/${role}`] };
 
 const picks = [];
 if (gated) {

@@ -1,7 +1,7 @@
 {
   "name": "omp-model-pool",
   "version": "0.1.0",
-  "description": "Per-role round-robin model cycling for oh-my-pi subagent spawns (and opt-in main-session rotation).",
+  "description": "Named round-robin model pools you can select in oh-my-pi.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

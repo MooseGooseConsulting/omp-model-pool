@@ -132,7 +132,7 @@ function collectSandboxTranscripts(isolated, started) {
  * admitted request; missing transcripts, unexpected models, unadmitted routes,
  * and wrong persisted cursors are failures.
  */
-async function runSmokeTrio({ isolated, gateway, smokePin, smokePool }) {
+async function runSmokeTrio({ isolated, gateway, smokePool }) {
   let run2TranscriptFile;
   let cursor = 0;
 
@@ -142,7 +142,7 @@ async function runSmokeTrio({ isolated, gateway, smokePin, smokePool }) {
     const filesBefore = new Set(findSessionFiles(isolated.sessionDir).map((s) => s.file));
     const countsBefore = gateway.snapshot();
     const res = await runOmp(
-      [...isolated.ompArgs, "--model", smokePin, "-p", PROMPT],
+      [...isolated.ompArgs, "--model", "pool/default", "-p", PROMPT],
       { cwd: isolated.workDir, env: isolated.env, timeoutMs: OMP_RUN_TIMEOUT_MS },
     );
     const countsAfter = gateway.snapshot();
@@ -328,7 +328,7 @@ async function main() {
     // (the supported way to add per-case variables) before any spawn.
     isolated = createIsolatedEnv(
       {
-        poolConfig: { pools: {}, persistCounters: true, enableMainSessionRotation: true, mainSessionRole: "default" },
+        poolConfig: { pools: {}, persistCounters: true },
         repoRoot: POOL_PACKAGE,
         label: "free-smoke",
       },
@@ -398,8 +398,6 @@ async function main() {
     isolated.env.OMP_MODEL_POOLS_JSON = JSON.stringify({
       pools: { default: smokePool },
       persistCounters: true,
-      enableMainSessionRotation: true,
-      mainSessionRole: "default",
     });
 
     // Gate: the isolated registry must already list all three selectors before
@@ -424,7 +422,7 @@ async function main() {
     }
     record("isolated model registry lists all smoke selectors", "pass", isolatedTrio.join(", "));
 
-    await runSmokeTrio({ isolated, gateway, smokePin, smokePool });
+    await runSmokeTrio({ isolated, gateway, smokePool });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     record("live smoke", "fail", `crashed without a staged result: ${message.slice(0, 200)}`);

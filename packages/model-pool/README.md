@@ -1,61 +1,80 @@
 # omp-model-pool
 
-Per-role round-robin model rotation for [oh-my-pi](https://github.com/can1357/oh-my-pi).
+Model pools you pick like models: select `pool/<name>` anywhere OMP takes a
+model, and every new subagent or session on it starts on the next model in the
+pool.
 
-Every new subagent spawn resolving through a configured role takes the next
-model in that role's pool instead of pinning one model; main-session rotation is
-opt-in. The extension registers `before_subagent_spawn` and `session_start`
-hooks plus a `/model-pool` command for picking, editing, and diagnosing pools.
-It claims only roles it configures — every other spawn, pin, and role behaves
-exactly as core OMP does.
+Standalone [oh-my-pi](https://github.com/can1357/oh-my-pi) extension. Each pool
+in your config registers as a model, `pool/<name>`, so it shows up in `/model`
+and in role settings next to every other model. Choosing it is the opt-in:
+
+```yaml
+# ~/.omp/agent/config.yml
+modelRoles:
+  task: pool/cheap-coders # task subagents rotate through the pool
+  slow: anthropic/claude-opus-5-5:high # a real model: never rerouted
+```
+
+A role, `--model`, or an agent set to a real model is never touched, even when
+a pool happens to share the role's name. Rotation never switches a running
+conversation's model, so prompt caches survive: a subagent or a fresh session
+picks its model once, before its first turn.
+
+Authoritative event reference:
+`can1357/oh-my-pi` main `docs/extensions.md`
+(`before_subagent_spawn → { model, block, reason, note }`, `registerProvider`).
 
 ## Install
 
+Dev / local link:
+
 ```bash
-omp install ./packages/model-pool
-# or, from the package dir: `omp install .`
-# or for a dev checkout
 omp --extension ./packages/model-pool/src/index.ts
+# or
+omp install ./packages/model-pool
 ```
 
-The package manifest lists `README.md`, `model-pool.example.json`, `src/` and
-`dist/`; no OMP fork is required.
+The manifest entry is `omp.extensions: ["./src/index.ts"]` in
+`package.json`; no OMP fork is required. Distribute via npm or a
+Git/marketplace entry.
 
-## Quick start
+## Configure
+
+If you use OMP's `enabledModels` allow-list, include the pool selector you
+want to see in the native model picker, for example `pool/cheap-coders`
+or `pool/*`. Keep the members you want to choose in the editor enabled too.
+
+Pools are keyed by **name** and hold real model selectors in cycle order. A
+name becomes the model id, so use letters, digits, `.`, `_` and `-` (a leading
+`@` is stripped; anything else is skipped with a warning). A pool cannot
+contain another pool.
 
 ```jsonc
-// <OMP agent dir>/model-pool.json (see model-pool.example.json)
+// model-pool.json (see model-pool.example.json)
 {
   "pools": {
-    "slow": ["anthropic/claude-haiku-4-5", "openai/gpt-5-mini"],
-    "default": ["anthropic/claude-sonnet-4-6", "openai/gpt-5.2"]
+    "cheap-coders": ["litellm/bloodarrow-deepseek", "isoquant/glm-5.3-flash"],
+    "reviewers": ["anthropic/claude-sonnet-4-6", "openai/gpt-5.2"]
   },
-  "maxFallbacks": 1,                 // nonnegative safe integer: picked slot + N more eligible entries (0 = picked slot only); other values normalize to 1
-  "mainSessionRole": "default",      // role rotated by session_start (bare name)
-  "enableMainSessionRotation": true, // false keeps subagent cycling only
-  "strict": false,                   // true | ["slow"] blocks empty-pool spawns
-  "persistCounters": false           // true shares the cycle across OMP processes
+  "strict": false,         // true | ["reviewers"] blocks spawns on an empty pool
+  "persistCounters": false // true shares the cycle across OMP processes
 }
 ```
 
-Pools are keyed by **bare role name** (`slow`, `smol`, `default`, …) holding
-selectors in cycle order. Unconfigured roles return nothing and core behavior
-is unchanged; only roles you configure cycle. A leading `@` on a role
-(`@slow`) is stripped once.
+Then select a pool where you want it: `/model` → `pool/cheap-coders`, a role in
+settings (`modelRoles.task: pool/cheap-coders`), `--model pool/reviewers`, or
+an agent's `model:`. A thinking suffix carries over to members that have none:
+`pool/reviewers:high` runs `openai/gpt-5.2:high`.
 
-## Configuration
+`mainSessionRole` and `enableMainSessionRotation` are retired: a main session
+rotates when its model is a pool (for example `modelRoles.default:
+pool/reviewers`). If they are still in your file they are ignored with a
+warning. Pools from an older config that are named after a role (`slow`,
+`task`) no longer apply to that role by themselves; on the first main session
+the extension names any such pool and the role setting that would select it.
 
-| Option | Default | Effect |
-|---|---|---|
-| `pools` | `{}` | Role name → ordered selector array (the cycle order) |
-| `maxFallbacks` | `1` | Nonnegative safe integer: eligible entries appended after the picked slot; `0` = picked slot only; any other value normalizes to `1` (see [Bounded failover](#bounded-failover-maxfallbacks)) |
-| `mainSessionRole` | `"default"` | Bare role name rotated by `session_start` for main sessions |
-| `enableMainSessionRotation` | `true` | `false` keeps subagent-only cycling |
-| `strict` | `false` | `true` blocks every empty-pool spawn; an array blocks only the listed roles |
-| `persistCounters` | `false` | `true` continues one cycle across sequential OMP processes via the state file |
-| `stateFile` | `OMP_MODEL_POOL_STATE` or `~/.omp/agent/model-pool-state.json` | Counter file for `persistCounters` |
-
-## Sources and precedence
+Flat shorthand (`{ "slow": [...] }`) is also accepted. Sources, in precedence
+order:
 
 1. Programmatic `options` passed to the factory (tests / hosts) — runtime-only.
 2. `OMP_MODEL_POOLS_JSON` — inline JSON (object with `pools` or flat map) —
@@ -67,162 +86,223 @@ is unchanged; only roles you configure cycle. A leading `@` on a role
 Sources 1 and 2 are **runtime-only**: they live in memory, are never rewritten,
 and any pool edit made against them is labelled runtime-only and lost when the
 process exits. Sources 3 and 4 are authoritative files, so accepted edits are
-saved back to them automatically. The agent dir follows OMP's own resolution
-(`~/<PI_CONFIG_DIR or .omp>`, `OMP_PROFILE` profiles, `PI_CODING_AGENT_DIR`); a
-relative `stateFile` resolves against it, never the process CWD.
+saved back to them automatically (see *Automatic saving*). Because the two
+runtime sources outrank every file, while they are in effect the editor changes
+the in-memory pools only.
 
-## How rotation works
+`stateFile` also honors `OMP_MODEL_POOL_STATE` when the option is unset. A
+relative `stateFile` path resolves against the OMP agent dir, never the process
+CWD, so processes started from different directories still share one cycle; a
+leading `~` resolves against the home directory. The explicit config file
+(`OMP_MODEL_POOL_CONFIG`) is the exception: a relative path there resolves
+against the process CWD, as before. The profile default file always lives at
+`<OMP agent dir>/model-pool.json`.
 
-- **Subagent spawns** (`before_subagent_spawn`, primary): the role key is the
-  bare role name — agent names are logged, never used as the counter key, and
-  an explicit per-dispatch model pin (not via a role) never consults a pool.
-  Each pool entry is validated with `ctx.models.resolve` and must also appear
-  in `ctx.models.list()`; failures filter out. An empty pool fails open (leaves
-  the spawn unmodified, logs) unless `strict` covers the role, in which case
-  the spawn is refused. Otherwise the spawn returns the bounded chain (below),
-  and the counter advances exactly once per child — the event fires once per
-  new child, never on revive/resume.
-- **Main sessions** (`session_start`): fires for genuinely new sessions only —
-  a loaded session (header predating this process, or user/assistant entries
-  already present) is left alone so prompt caches survive. The pick is applied
-  through the host setter and only reported as a rotation once the host
-  confirms it.
-- **Handler errors** fail open (log, return nothing) unless `strict` applies.
+The agent dir follows OMP's own resolution rather than assuming the default
+profile: the config root is `~/<PI_CONFIG_DIR or .omp>`, a named profile
+(`OMP_PROFILE`, or the legacy `PI_PROFILE`) relocates it to
+`<root>/profiles/<name>/agent`, and `PI_CODING_AGENT_DIR` applies to the
+default profile only — a named profile ignores it. So **by default** two
+profiles get separate counter files, and a profile does not write state into
+another profile's directory. An explicit `stateFile` (or
+`OMP_MODEL_POOL_STATE`) overrides all of that and is taken literally, so
+pointing two profiles at one path deliberately shares their cycle. XDG
+relocation is **not** followed; set `stateFile` explicitly on a host that moved
+its agent directory with `omp config init-xdg`.
 
-### Bounded failover (`maxFallbacks`)
+```bash
+export OMP_MODEL_POOL_CONFIG=./model-pool.json
+export OMP_MODEL_POOLS_JSON='{"cheap":["litellm/bloodarrow-deepseek","isoquant/glm-5.3-flash"]}'
+omp --extension ./packages/model-pool/src/index.ts
+```
 
-The chain a spawn returns is the picked slot plus up to `maxFallbacks` further
-eligible entries after it, in cursor order. Default `1`: one additional entry,
-so a provider error on the picked model falls over exactly once more instead of
-retrying the same model.
+### First-run setup
 
-- `0` — only the picked slot is returned.
-- any larger nonnegative safe integer — the picked slot plus that many more
-  eligible entries, bounded by what the pool has available.
-- any other value — negative, fractional, non-numeric, `NaN`, or beyond the
-  safe-integer range — normalizes to the default `1`.
+With no source configured the extension loads, reads nothing, and rotates
+nothing. To give it a persistent home, either point `OMP_MODEL_POOL_CONFIG` at
+a file, copy `model-pool.example.json` to `<OMP agent dir>/model-pool.json`, or
+just open `/model-pool` and add a model to a pool: the first confirmed edit
+creates the profile-scoped default file in the nested shape. Loading the
+extension, running `status`/`doctor`, or opening the editor never creates a
+file on its own.
 
-Exact chain semantics:
+### Automatic saving
 
-- Order follows the cursor: the picked slot is the cursor's current pick, and
-  further entries are taken in configured order after it, wrapping.
-- Exact duplicate selector strings are deduped; the first occurrence wins.
-- Returned selectors are the raw configured strings, verbatim — never
-  rewritten.
-- Unavailable (unresolvable or unauthenticated) entries are skipped without
-  re-phasing the rotation; they consume no cursor step.
-- Host per-model retries (`retry.*` attempt counts) are separate: the returned
-  chain only orders candidates, and the retry counts are the host's own policy,
-  counted independently of the chain length.
+Each accepted pool edit is its own transaction. When a file is authoritative,
+the edit is written immediately: the file's unrelated top-level keys and
+unedited selectors are preserved, an existing file keeps its flat-vs-nested
+shape, and a newly created default file uses the nested shape. Writes are
+serialized with an atomic-directory lock on the config path, re-read and
+fingerprint-checked after the lock is acquired, written through an exclusive
+temp file plus atomic rename, and the in-memory pools are replaced only after
+the file commit succeeds — a failed save leaves both the file and the active
+pools unchanged. A resolved path that collides with the counter state file is
+refused.
 
-Composition with the host's inherited chains:
-
-- `maxFallbacks` caps the **returned pool slots**, not host attempts: the
-  extension returns at most `1 + maxFallbacks` configured slots, and how many
-  attempts each candidate receives is the host's own `retry.*` policy.
-- OMP decides what those slots become only after expanding and resolving them
-  (a comma-separated slot becomes several alternatives, aliases resolve to
-  concrete models) and deduplicating the resulting candidates. When more than
-  one candidate remains, OMP v19.2.1 installs them as the child's own
-  failover chain and does **not** append the inherited
-  `retry.fallbackChains`; when a single candidate remains, the inherited
-  role/default `retry.fallbackChains` may still apply.
-- So a comma-separated slot can expand into a child-specific chain even with
-  `maxFallbacks: 0`, and a multi-slot return can collapse to a single
-  candidate through aliases or dedupe: `maxFallbacks: 0` does not by itself
-  preserve the inherited chain, and a multi-slot return does not by itself
-  replace it. `retry.enabled` and `retry.modelFallback` still decide whether
-  the host retries at all; with retries off, a returned chain is accepted but
-  never used.
-
-Config shape and the option name:
-
-- In the nested shape (`pools` wrapper) `maxFallbacks` sits beside `pools`, so
-  no role name can collide with it.
-- In the flat shape a **scalar** `maxFallbacks` is the option; an
-  **array-valued** `maxFallbacks` remains a legacy role pool — a role
-  literally named `maxFallbacks` from the old flat role-map format — and does
-  not configure the cap.
-- The flat editor's reserved-key protection still applies: the editor refuses
-  to create, edit, or delete a role named `maxFallbacks` (or any other
-  top-level option key) in a flat file, so an accepted edit can never
-  overwrite the option key or silently drop that legacy role.
-
-Implications: every additional fallback is another host retry attempt — more
-resilience against a single provider outage, but more latency before a turn
-fails over, and later attempts run on different providers with their own cost
-and latency. Cost grows with the chain only when an attempt actually fails; a
-successful turn costs exactly one request. Switching providers mid-chain also
-means the fallback inherits the new provider's context handling, not the failed
-model's.
-
-## Counter semantics
-
-- Strict in-order round-robin per role. Random / shuffle-bag is out.
-- The cursor is an index into the **configured** pool, stored modulo its
-  length, so it stays bounded. An entry that is temporarily unauthenticated is
-  skipped without re-phasing the rotation, and a pool with nothing eligible
-  consumes no cursor step.
-- Module-level `Record<string, number>`, shared in-process across every
-  session this OMP binds. Parallel spawns advance in handler-execution order.
-- By default the counters are **in-memory only**: separate OMP processes never
-  share, and restarting OMP resets the cycle. `persistCounters: true` continues
-  one cycle across sequential `omp` processes, serialized by an atomic-directory
-  lock so parallel processes on the same machine never draw the same slot.
-- Every persistence failure is fail-open: a bad read/write logs and falls back
-  to the in-memory counter, and a malformed or unrecognized state file is left
-  untouched for the operator to repair or delete rather than silently reset.
-- A main-session pick is committed only after the host accepts the model: a
-  refusal, an unresolvable or unauthenticated selector, a missing setter, or a
-  host that reports a different model consumes nothing and leaves the state
-  file byte-identical, so the next startup retries the same slot.
-- Editing a pool never advances or resets a cursor. Duplicate entries are
-  preserved as distinct configured slots, and removing the last entry deletes
-  the role's pool (restoring core passthrough) after confirmation.
+If a higher-priority source is set but unusable — for example malformed
+`OMP_MODEL_POOLS_JSON` — routing still fails open and falls through, but pool
+editing is disabled until that source is repaired, so an accepted edit can never
+be written to a lower-priority file the operator did not intend to be
+authoritative.
 
 ## Commands
 
-The extension registers one user command, `/model-pool`. With no argument it
-opens a menu: **Switch Current Model**, **Edit Role Pools**, **Status**,
-**Doctor**, and **Help**. It also accepts the interactive arguments `pick`,
-`edit [role]`, `status`, `doctor`, and `help`, plus non-interactive
-agent-automation subcommands (`add <role> <selector>`,
-`set <role> <selector...>`, `remove <role> <index>`,
-`move <role> <from> <to>`, and `delete <role>`); unknown arguments or wrong
-argument counts print usage and change nothing. The agent-automation
-subcommands are kept out of the interactive menu, documented in
-`/model-pool help`, validate selectors against authenticated models (rejecting
-invalid thinking suffixes and selector collisions), and save transactionally
-when a file is authoritative.
+The extension registers one user command, `/model-pool` (registered as
+`model-pool`). With no argument it opens a menu: **Switch Current Model**,
+**Edit Pools**, **Status**, **Doctor**, and **Help**. It also accepts the
+arguments `pick`, `edit [pool]`, `status`, `doctor`, and `help`; unknown
+arguments print usage and change nothing.
 
 `pick` switches the active model of the **main** session only. It requires an
-interactive session, refuses while the session is busy, lists only
-authenticated models allowed by `enabledModels` in `<agentDir>/config.yml`
-(and `<cwd>/.omp/config.yml` when present) and compatible with chat roles
-(hiding embedding, image, and speech models) — matching OMP's `/model` picker
-with no upfront filter-text prompt. It re-verifies authenticated membership
-immediately before applying and reports success only after the host confirms
-the new active model. It never touches pools or counters and never switches a
-child session's model.
+interactive session, refuses while the session is busy, lists the authenticated
+models (with a case-insensitive filter once the list is large), re-verifies
+authenticated membership immediately before applying, and reports success only
+after the host confirms the new active model. Selecting the current model is a
+no-op. It never touches pools or counters and never switches a child session's
+model.
 
-`edit` opens the role-pool editor, pre-populating the role picker from
-`config.yml` `modelRoles`, existing pools, and built-in OMP roles (with
-**New role…** at the bottom). Model choices are curated by `enabledModels` and
-role kind (`image`, `speech`, `dictation`, `web`, `tiny`/`memory`, `judge`, or
-chat). Adding or editing a slot prompts for a per-slot thinking level from the
-model's supported `thinking.efforts` ladder (`Default`, `off`, `minimal`,
-`low`, `medium`, `high`, `xhigh`, `max`; skipped automatically for
-non-reasoning models), and **Change thinking level…** updates an existing slot
-while preserving `@upstream` routes and literal colon model IDs. Each accepted
-edit is saved as its own transaction when a file is authoritative; runtime-only
-sources are edited in memory only. Removing the last entry of a role deletes
-the pool after confirmation.
+`edit` opens the pool editor. It accepts an existing pool or a new name and
+offers **Add Model**, **Change thinking level**, **Remove Entry**, **Move Earlier**, **Move Later**,
+**Delete Pool**, and **Back**. Each accepted edit is saved as its own
+transaction when a file is authoritative (see *Automatic saving*), and the
+`pool/<name>` models are re-registered at once, so a new pool appears in
+`/model` without a restart. Creating a pool assigns it nowhere; select it where
+you want it.
 
-`status` reports the effective configuration source, whether edits are
-writable or runtime-only, the main role and rotation toggle, pool order, the
-current model, the persistence mode, and the resolved state path. `doctor`
-reports per-entry resolve and authenticated-membership results and performs no
-writes.
+`status` includes the parent session's recorded child dispatches: the role
+when supplied, the pool, the selected member and its slot. A dispatch records
+the initial selection; OMP's task result and transcript identify the model
+that completed the request if a fallback was needed.
+
+`status` reports the effective configuration source, whether edits are writable
+or runtime-only, the pools, the current model, the persistence mode, and the
+resolved state path. `doctor` reports per-entry resolve and
+authenticated-membership results, distinguishes an unreadable registry from a
+readable empty one, and performs no writes. Every command re-reads the
+configuration first, so it shows what is on disk.
+
+The editor also accepts scripted commands: `add <pool> <selector>`, `set <pool> <selector>...`, `move <pool> <from> <to>`, `remove <pool> <slot>`, and `delete <pool>`. Slots are numbered from 1. Each slot can have its own thinking level. Member choices respect the configured model allow-list.
+
+Use `maxFallbacks` to bound the additional eligible pool members a child can try after its first pick (default 1; 0 disables additional pool members).
+
+## Behavior
+
+- **Provider.** The factory registers provider `pool` with one model per pool
+  (`pool/<name>`). Its context window and output limit are the smallest among
+  the members that resolve (conservative defaults until a registry is seen), so
+  a pool never advertises more than its weakest member takes. The registration
+  is refreshed whenever the pools change.
+- **Fresh config.** Every spawn, session start and command re-reads the
+  configuration source first; an edit to the pool file applies to the very next
+  pick. An unchanged source keeps runtime-only edits.
+- `before_subagent_spawn`: looks only at the spawn's primary pattern. If it is
+  `pool/<name>` (optionally `:<thinking>`), each pool entry is validated with
+  `ctx.models.resolve` and must also appear in `ctx.models.list()`; failures
+  are skipped. The handler picks the next eligible entry and returns
+  `{ model: [picked, ...bounded eligible pool members, ...the spawn's own
+  fallbacks], note: "pool/<name>[i/n]: picked" }`: the child starts on the pick
+  and OMP's retry policy walks the rest if it fails, as separate attempts, never
+  a switch inside one conversation. Any other spawn (a role alias, a real
+  model, or a pool further down the fallback list) is returned untouched. An
+  empty pool fails open (spawn unmodified, logged) unless `strict` covers it,
+  in which case `{ block: true, reason }` refuses the spawn. The note shows in
+  the task UI; pick details go to `pi.logger`.
+- `session_start`: `before_subagent_spawn` never fires for the main session, so
+  a main session whose model is `pool/<name>` is resolved here, gated on
+  `ctx.agent?.kind === "main"` (checked via `kind`, never `depth`: `/tan`
+  clones are subs at depth 0). It switches a **genuinely new** session only.
+  `session_start` also fires for a loaded session, and overriding a restored
+  model mid-conversation would invalidate prompt caches, so two signals both
+  mean "loaded": the session header predates this process
+  (`ctx.sessionManager.getHeader().timestamp`), or the entries already hold a
+  user or assistant message. The header is the decisive one because it is the
+  only thing that separates a resume from a new session: `/new` and
+  `omp --session <path>` both materialize a transcript immediately for a session
+  that is genuinely new, so a transcript existing proves nothing, while a path
+  that cannot be statted would look absent and clobber a resume. Entries alone
+  are not enough either: a new session legitimately carries `session_init`,
+  title/mode/model and usage records, and another extension's `session_start`
+  handler may already have appended its own with `pi.appendEntry`. An unknown
+  answer also skips rather than guessing.
+  Otherwise: pick from the pool, resolve the selector to a `Model` with
+  `ctx.models.resolve()`, await `pi.setModel(model)`, and only notify once the
+  host confirms it now reports that model. A refusal (`false`), an unresolvable
+  selector, or a host that keeps a different model logs a warning and leaves the
+  model alone — none of them is reported as a rotation.
+- **Direct calls.** Anything that calls `pool/<name>` itself rather than through
+  a spawn or a fresh session (commit messages, memory, a resumed session still
+  on the pool) goes through the provider's own transport: it picks one member,
+  pins it to that session id so later turns stay on it, fetches that member's
+  credential from the host registry, and replays the request on it. A call
+  without a session id takes the next member each time.
+- Handler errors fail open (log, return nothing) unless `strict` applies.
+- `strict` hard-blocks only when the model registry actually answered and none
+  of the pool's entries are authenticated. An unreadable registry (no
+  `ctx.models`, or a throwing `list()`) is a transient failure and always fails
+  open, never a refusal.
+- Authenticated membership is required, not just resolution: an entry that
+  resolves but is absent from `ctx.models.list()` is unavailable, including
+  when the list is readable but empty. A missing or throwing registry still
+  fails open.
+- Host compatibility: routing hooks are registered before optional command
+  registration, so a host without command registration keeps rotating pools and
+  gets a compatibility warning instead of failing. A host without
+  `registerProvider` cannot show pools as models, so nothing routes, and the
+  extension logs that once. Commands that mutate state require an interactive
+  main session; non-interactive contexts never open dialogs or mutate
+  configuration.
+
+## Counter semantics
+
+- Strict in-order round-robin per pool. Random / shuffle-bag is out.
+- The cursor is an index into the **configured** pool, stored modulo its
+  length, so it stays bounded. An entry that is temporarily unauthenticated is
+  skipped without re-phasing the rotation, and a pool with nothing eligible
+  consumes no cursor step. Modding a filtered list instead re-phases the cycle
+  whenever availability changes, which emits a duplicate pick at the swap.
+- Module-level `Record<string, number>`, shared in-process across every
+  session this OMP binds. Parallel spawns advance in handler-execution order
+  (nondeterministic under concurrency).
+- By default the counters are **in-memory only**: separate OMP processes never
+  share, and restarting OMP resets the cycle. Set `persistCounters: true` to
+  continue one cycle across sequential `omp` processes (each launch is a fresh
+  OS process), which is the usual case for `omp -p`.
+- With `persistCounters: true` the pick becomes a read-modify-write against
+  `stateFile` (`~/.omp/agent/model-pool-state.json` by default),
+  serialized by an atomic-directory lock so parallel processes on the **same
+  machine and filesystem** never draw the same slot. The lock is not
+  distributed: state is not shared across machines, and a network filesystem
+  with weak attribute caching weakens the staleness check.
+- The lock is never broken on a timeout. It records its owner's pid, and is
+  reclaimed only when that process is provably gone (or when an ownerless lock
+  — a crash between `mkdir` and the ownership stamp — is older than two
+  minutes). Reclaiming claims the lock by atomic rename and re-verifies the
+  owner, so a live-but-slow holder cannot lose its lock; release is
+  token-guarded, so a holder whose lock was reclaimed never deletes its
+  successor's.
+- Every failure is fail-open: a bad read/write logs and falls back to the
+  in-memory counter, and a state file that is malformed or carries an unknown
+  `version` is left untouched for the operator to repair or delete rather than
+  silently reset.
+- The state file is written as `version: 2`. A `version: 1` file — written by
+  the earlier release, which also used a different extension name — is
+  **replaced, not reinterpreted**: v1 stored an unbounded running count that
+  was reduced modulo the *filtered* list of authenticated entries, while v2
+  stores an index into the *configured* pool, so the same integer means a
+  different slot and no translation is sound. Rotation restarts from a fresh
+  cursor, the old file moves to `<stateFile>.v1.bak` so nothing is destroyed,
+  and persistence keeps working. Only a schema we positively identified is
+  superseded this way; a file we cannot recognize at all is left alone, as
+  above.
+- Revived / resumed children do not advance (the event fires once per new
+  child, never on revive/resume).
+- Every path that picks from a pool (spawns, fresh main sessions, direct calls)
+  shares that pool's counter.
+- Editing a pool never advances or resets a cursor. Duplicate entries are
+  preserved as distinct configured slots, and removing the last entry deletes
+  the pool after confirmation; anything still set to `pool/<name>` then stops
+  resolving.
+
 
 ## Controls
 

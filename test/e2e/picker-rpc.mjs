@@ -4,7 +4,7 @@
 // external network calls:
 //   1. Real `Bun.YAML` + real `Bun.Glob` (including nested brace+bracket globs,
 //      unindented YAML sequences, and inline `modelRoles` mappings);
-//   2. Pure point-and-select `/model-pool` editing (zero typed inputs),
+//   2. Named pool creation, with point-and-select member and effort editing,
 //      including automatic thinking-picker skip for `reasoning: false` models
 //      and `Change thinking level…` on an existing slot;
 //   3. Chained real wire rotation: two sequential `omp -p` turns reading the
@@ -12,12 +12,13 @@
 //      and asserting on the loopback HTTP server's wire captures that Turn 1
 //      sends `b` with `reasoning_effort: "high"` and Turn 2 sends `a`.
 import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createIsolatedEnv, diffManifests, hashOwnerConfig, sweepAbandonedRoots } from "../live/isolated-env.mjs";
-import { resolveOmpBin, runOmp } from "../live/omp-runner.mjs";
+import { findSessionFiles, readTranscript, resolveOmpBin, runOmp } from "../live/omp-runner.mjs";
 import { FIXTURE_PROVIDER, startLoopbackFixture } from "./loopback.mjs";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -85,7 +86,11 @@ function writeModels(agentDir, port) {
 function writeAgentConfig(agentDir) {
   const yaml = [
     `modelRoles: { default: ${PROVIDER}/b, slow: ${PROVIDER}/slow-a, smol: ${PROVIDER}/a }`,
+    "startup:",
+    "  showSplash: false",
+    "  setupWizard: false",
     "enabledModels:",
+    "- pool/*",
     `- ${PROVIDER}/claude-{opus,sonnet,haiku}-{5-[5-9]*,[6-9]*}`,
     `- ${PROVIDER}/{a,b,slow-[a-z]}`,
     `- ${PROVIDER}/text-embedding-3-small`,
@@ -110,16 +115,22 @@ function script() {
       name: "menu",
       expect: (req) => req.method === "select" && req.title === "Model pool",
       detail: (req) => labels(req).join(" | "),
-      answer: "Edit Role Pools",
+      answer: "Edit Pools",
     },
     {
       name: "role list",
       expect: (req) => {
         const l = labels(req);
-        return req.method === "select" && ["@default", "@slow", "@smol", "@memory", "New role\u2026", "Back"].every((x) => l.includes(x));
+        return req.method === "select" && ["New pool\u2026", "Back"].every((x) => l.includes(x));
       },
       detail: (req) => `${labels(req).slice(0, 6).join(" | ")} … (${labels(req).length} total)`,
-      answer: "@default",
+      answer: "New pool\u2026",
+    },
+    {
+      name: "new pool name",
+      expect: (req) => req.method === "input" && req.title === "New pool name",
+      detail: (req) => req.title,
+      answer: "cheap-coders",
     },
     {
       name: "role menu",
@@ -155,7 +166,7 @@ function script() {
     // `a` has `reasoning: false`, so NO thinking dialog is shown; we return straight to the role menu!
     {
       name: "role menu (thinking skipped for reasoning:false)",
-      expect: (req) => req.method === "select" && req.title.startsWith("@default (2 entries)"),
+      expect: (req) => req.method === "select" && req.title.startsWith("pool/cheap-coders (2 "),
       detail: (req) => `${req.title.split(" — ")[0]} (thinking step skipped automatically)`,
       answer: "Change thinking level\u2026",
     },
@@ -182,7 +193,7 @@ function script() {
     },
     {
       name: "role list",
-      expect: (req) => req.method === "select" && labels(req).includes("@default"),
+      expect: (req) => req.method === "select" && labels(req).includes("pool/cheap-coders"),
       detail: (req) => `${labels(req).slice(0, 4).join(" | ")} …`,
       answer: "Back",
     },
@@ -258,7 +269,7 @@ function drive(isolated, steps) {
         finish(`unexpected extra ${msg.method} dialog: ${msg.title}`);
         return;
       }
-      if (msg.method === "input") {
+      if (msg.method === "input" && step.name !== "new pool name") {
         say(`  ! host asked for TYPED input ("${msg.title}") \u2014 the picker must never need typing`);
         failures += 1;
         send({ type: "extension_ui_response", id: msg.id, cancelled: true });
@@ -306,6 +317,48 @@ function drive(isolated, steps) {
   });
 }
 
+async function pickerFrame(isolated, args, request, accept) {
+  const child = spawn(resolveOmpBin(), ["--mode", "rpc", ...isolated.ompArgs, ...args], {
+    cwd: isolated.workDir, env: isolated.env, windowsHide: true, stdio: ["pipe", "pipe", "inherit"],
+  });
+  const lines = createInterface({ input: child.stdout });
+  const timer = setTimeout(() => child.kill(), STEP_TIMEOUT_MS);
+  try {
+    child.stdin.write(JSON.stringify({ id: "probe", ...request }) + "\n");
+    for await (const line of lines) {
+      if (!line.startsWith("{")) continue;
+      const frame = JSON.parse(line);
+      if (accept(frame)) return frame;
+    }
+    throw Error("OMP closed before answering " + request.type);
+  } finally {
+    clearTimeout(timer);
+    lines.close();
+    child.kill();
+  }
+}
+
+async function reviewer(isolated, fixture, want) {
+  const files = () => findSessionFiles(isolated.sessionDir).map(row => row.file);
+  const before = new Set(files());
+  const start = fixture.captures.length;
+  fixture.setDelegationScript([{ name: "pool-review", agent: "reviewer" }]);
+  const args = [...isolated.ompArgs];
+  args[args.indexOf("--tools") + 1] = "task";
+  const run = await runOmp([...args, "--model", `${PROVIDER}/pin`, "-p", "E2E_DELEGATE"], {
+    cwd: isolated.workDir, env: isolated.env, timeoutMs: STEP_TIMEOUT_MS,
+  });
+  const fresh = files().filter(f => !before.has(f));
+  const child = fresh.find(f => readTranscript(f).header?.parentSession);
+  const turns = fixture.captures.slice(start).filter(c => c.tools.length && c.model !== "pin");
+  check(run.code === 0 && turns.length === 1 && turns[0].model === want &&
+    (want !== "b" || turns[0].reasoningEffort === "high") && child &&
+    readTranscript(child).assistantModels.at(-1) === `${PROVIDER}/${want}`,
+    "fresh reviewer used its configured member and effort", JSON.stringify(turns.map(c => [c.model, c.reasoningEffort])));
+  if (!child) throw Error("missing reviewer transcript");
+  return { child, parent: readTranscript(child).header.parentSession };
+}
+
 async function main() {
   say("picker + wire rotation walkthrough: real `omp`, selection only, loopback HTTP");
   const beforeHashes = hashOwnerConfig();
@@ -339,12 +392,39 @@ async function main() {
     const poolFile = path.join(isolated.agentDir, "model-pool.json");
 
     const outcome = await drive(isolated, script());
-    check(outcome.reason === "script complete", "every dialog was answered by selecting", outcome.reason);
+    check(outcome.reason === "script complete", "named pool editor completed", outcome.reason);
 
     const saved = existsSync(poolFile) ? JSON.parse(readFileSync(poolFile, "utf8")) : undefined;
-    const expected = { pools: { default: [`${PROVIDER}/b:high`, `${PROVIDER}/a`] }, persistCounters: true };
+    const expected = { pools: { "cheap-coders": [`${PROVIDER}/b:high`, `${PROVIDER}/a`] }, persistCounters: true };
     say(`\n  model-pool.json on disk: ${JSON.stringify(saved)}`);
     check(JSON.stringify(saved) === JSON.stringify(expected), "pool saved with per-slot thinking level", JSON.stringify(expected));
+    if (outcome.reason !== "script complete") throw Error(outcome.stderr.slice(0, 800) || outcome.reason);
+    await reviewer(isolated, fixture, "slow-a");
+
+    const assigner = fileURLToPath(new URL("./model-hub-assign.mjs", import.meta.url));
+    const assignment = spawn("bun", [assigner, path.join(isolated.agentDir, "config.yml"), bin, ...isolated.ompArgs], {
+      cwd: isolated.workDir, env: isolated.env, stdio: "inherit", windowsHide: true,
+    });
+    await new Promise((resolve, reject) => {
+      assignment.once("error", reject);
+      assignment.once("exit", (code) => code === 0 ? resolve() : reject(Error(`Native role assignment exited ${code}`)));
+    });
+    const reopened = await pickerFrame(isolated, [], { type: "get_model_picker", query: "cheap-coders" }, frame => frame.id === "probe");
+    const row = reopened.data?.rows?.find(r => r.provider === "pool" && r.id === "cheap-coders");
+    check(row?.roles?.some(r => r.role === "slow" && !r.auto), "reopened native picker shows the slow role on the pool", JSON.stringify(row));
+    const first = await reviewer(isolated, fixture, "b");
+    await reviewer(isolated, fixture, "a");
+    const status = await pickerFrame(isolated, ["--resume", first.parent], { type: "prompt", message: "/model-pool status" },
+      frame => frame.type === "extension_ui_request" && frame.method === "notify" && frame.message.includes("current model:"));
+    const dispatch = status.message.split("\n").find(line => line.includes("dispatch reviewer"));
+    check(dispatch?.includes("@slow") && dispatch.includes("pool/cheap-coders") && dispatch.includes(PROVIDER + "/b") && dispatch.includes("slot 1 of 2"),
+      "first reviewer's status still explains its own wire identity after the second pick", dispatch);
+    const resumeStart = fixture.captures.length;
+    const resume = await runOmp([...isolated.ompArgs, "--resume", first.child, "-p", "Reply with exactly: OK"], {
+      cwd: isolated.workDir, env: isolated.env, timeoutMs: STEP_TIMEOUT_MS,
+    });
+    const resumed = fixture.captures.slice(resumeStart).filter(c => c.tools.length);
+    check(resume.code === 0 && resumed.length === 1 && resumed[0].model === "b", "first reviewer kept its model on a resumed turn", JSON.stringify(resumed.map(c => c.model)));
 
     // Chain real wire rotation using ONLY the `model-pool.json` just saved by the picker!
     for (const [turnNo, wantModel, wantHigh] of [
@@ -353,7 +433,7 @@ async function main() {
     ]) {
       const capStart = fixture.captures.length;
       const res = await runOmp(
-        [...isolated.ompArgs, "--model", `${PROVIDER}/pin`, "--thinking", "low", "-p", "Reply with exactly: OK"],
+        [...isolated.ompArgs, "--model", "pool/cheap-coders", "--thinking", "low", "-p", "Reply with exactly: OK"],
         { cwd: isolated.workDir, env: isolated.env, timeoutMs: STEP_TIMEOUT_MS },
       );
       check(res.code === 0 && !res.timedOut, `chained rotation turn ${turnNo} completed`, `exit=${String(res.code)}`);

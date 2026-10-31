@@ -28,8 +28,8 @@ function byIdentity(rows, identity) {
 /** `provider/id` -> `{ provider, id }`, with a settable active model.
  * `exact` maps the selector spellings a case registered to the identity each
  * must resolve to; anything else resolves only as a literal identity. */
-function makeModels(rows, currentId, exact = {}) {
-  let current = currentId === undefined ? undefined : byIdentity(rows, currentId);
+function makeModels(rows, exact = {}) {
+  let current = { provider: "pool", id: "default" };
   const resolveRow = (identity) => {
     const hit = byIdentity(rows, identity);
     return hit === undefined ? undefined : { ...hit };
@@ -109,7 +109,7 @@ async function rotate(slots, options = {}) {
       : {}),
   });
   const rows = options.rows;
-  const models = makeModels(rows, options.startModel, options.exact);
+  const models = makeModels(rows, options.exact);
   // A real host reports the model it just accepted. Without this the
   // extension correctly sees a mismatch, so nothing would be consumed and no
   // effort request would be attempted — every case would pass vacuously.
@@ -152,7 +152,6 @@ describe("effort: call order and accepted spellings", () => {
   it("applies the thinking level after the model is accepted", async () => {
     const { calls } = await rotate(["p/b:high"], {
       rows,
-      startModel: "p/a",
       exact: { "p/b:high": "p/b" },
     });
     assert.deepEqual(calls, ["setModel:p/b", "setThinkingLevel:high"]);
@@ -163,25 +162,24 @@ describe("effort: call order and accepted spellings", () => {
     ["p/b:low", "low"],
   ]) {
     it(`applies the concrete level for ${slot}`, async () => {
-      const { calls } = await rotate([slot], { rows, startModel: "p/a", exact: { [slot]: "p/b" } });
+      const { calls } = await rotate([slot], { rows, exact: { [slot]: "p/b" } });
       assert.deepEqual(calls, ["setModel:p/b", `setThinkingLevel:${level}`]);
     });
   }
 
   it("recognises a unique case-sensitive prefix of at least two characters", async () => {
-    const { calls } = await rotate(["p/b:hi"], { rows, startModel: "p/a", exact: { "p/b:hi": "p/b" } });
+    const { calls } = await rotate(["p/b:hi"], { rows, exact: { "p/b:hi": "p/b" } });
     assert.deepEqual(calls, ["setModel:p/b", "setThinkingLevel:high"]);
   });
 
   it("recognises a unique medium prefix without confusing it with max", async () => {
-    const { calls } = await rotate(["p/b:me"], { rows, startModel: "p/a", exact: { "p/b:me": "p/b" } });
+    const { calls } = await rotate(["p/b:me"], { rows, exact: { "p/b:me": "p/b" } });
     assert.deepEqual(calls, ["setModel:p/b", "setThinkingLevel:medium"]);
   });
 
   it("applies an alias suffix even when the resolved id already ends in that level", async () => {
     const { calls } = await rotate(["@fast:high"], {
       rows,
-      startModel: "p/a",
       exact: { "@fast:high": "p/b-high" },
     });
     assert.deepEqual(calls, ["setModel:p/b-high", "setThinkingLevel:high"]);
@@ -190,7 +188,6 @@ describe("effort: call order and accepted spellings", () => {
   it("parses the level before an upstream route", async () => {
     const { calls } = await rotate(["p/b:high@upstream"], {
       rows,
-      startModel: "p/a",
       exact: { "p/b:high@upstream": "p/b" },
     });
     assert.deepEqual(calls, ["setModel:p/b", "setThinkingLevel:high"]);
@@ -199,7 +196,6 @@ describe("effort: call order and accepted spellings", () => {
   it("parses the level after an upstream route", async () => {
     const { calls } = await rotate(["p/b@upstream:high"], {
       rows,
-      startModel: "p/a",
       exact: { "p/b@upstream:high": "p/b" },
     });
     assert.deepEqual(calls, ["setModel:p/b", "setThinkingLevel:high"]);
@@ -211,7 +207,6 @@ describe("effort: call order and accepted spellings", () => {
     const namedRows = [{ provider: "p", id: "b-high" }];
     const { calls } = await rotate(["p/b-high:high"], {
       rows: namedRows,
-      startModel: "p/b-high",
       exact: { "p/b-high:high": "p/b-high" },
     });
     assert.deepEqual(calls, ["setModel:p/b-high", "setThinkingLevel:high"]);
@@ -223,7 +218,6 @@ describe("effort: call order and accepted spellings", () => {
     const literalRows = [{ provider: "p", id: "b:high" }];
     const { calls } = await rotate(["p/b:high"], {
       rows: literalRows,
-      startModel: "p/b:high",
       exact: { "p/b:high": "p/b:high" },
     });
     assert.deepEqual(calls, ["setModel:p/b:high"]);
@@ -256,7 +250,6 @@ describe("effort: call order and accepted spellings", () => {
     ];
     const { calls, cursor, logs } = await rotate(["p/b:free", "p/a"], {
       rows: freeRows,
-      startModel: "p/a",
       exact: { "p/b:free": "p/b:free" },
     });
     assert.deepEqual(calls, ["setModel:p/b:free"], "the literal id is applied as-is");
@@ -272,7 +265,6 @@ describe("effort: cases that must set nothing", () => {
     // selector resolves the pool slot, the first alternative agrees with it.
     const { calls, cursor } = await rotate(["p/b:high,p/other", "p/a"], {
       rows,
-      startModel: "p/a",
       exact: { "p/b:high,p/other": "p/b", "p/b:high": "p/b" },
     });
     assert.deepEqual(calls, ["setModel:p/b", "setThinkingLevel:high"], "the winning alternative carries the request");
@@ -285,7 +277,6 @@ describe("effort: cases that must set nothing", () => {
     // applied `p/b`, the losing first alternative resolves to `p/other`.
     const { calls, cursor } = await rotate(["p/other:max,p/b", "p/a"], {
       rows,
-      startModel: "p/a",
       exact: { "p/other:max,p/b": "p/b", "p/other:max": "p/other" },
     });
     assert.deepEqual(calls, ["setModel:p/b"]);
@@ -295,7 +286,7 @@ describe("effort: cases that must set nothing", () => {
   it("sets no effort when the selector carries no suffix", async () => {
     // The second slot gives the cursor somewhere to advance to; the plain
     // selector resolves the literal `p/b` row, so no level is invented.
-    const { calls, cursor } = await rotate(["p/b", "p/a"], { rows, startModel: "p/a" });
+    const { calls, cursor } = await rotate(["p/b", "p/a"], { rows });
     assert.deepEqual(calls, ["setModel:p/b"]);
     assert.equal(cursor, 1);
   });
@@ -303,7 +294,6 @@ describe("effort: cases that must set nothing", () => {
   it("sets no effort when the host refuses the model", async () => {
     const { calls, cursor } = await rotate(["p/b:high", "p/a"], {
       rows,
-      startModel: "p/a",
       refuse: true,
       exact: { "p/b:high": "p/b" },
     });
@@ -314,7 +304,6 @@ describe("effort: cases that must set nothing", () => {
   it("sets no effort when the host reports a different active model", async () => {
     const { calls, cursor } = await rotate(["p/b:high", "p/a"], {
       rows,
-      startModel: "p/a",
       currentAfter: "p/other",
       exact: { "p/b:high": "p/b" },
     });
@@ -327,7 +316,6 @@ describe("effort: degraded hosts still consume an accepted model", () => {
   it("warns and keeps the accepted model when the host exposes no setter", async () => {
     const { calls, cursor, logs, notified } = await rotate(["p/b:high", "p/a"], {
       rows,
-      startModel: "p/a",
       withSetter: false,
       exact: { "p/b:high": "p/b" },
     });
@@ -343,7 +331,6 @@ describe("effort: degraded hosts still consume an accepted model", () => {
   it("warns and keeps the accepted model when the setter throws", async () => {
     const { cursor, logs, notified } = await rotate(["p/b:high", "p/a"], {
       rows,
-      startModel: "p/a",
       setterThrows: true,
       exact: { "p/b:high": "p/b" },
     });
@@ -358,7 +345,6 @@ describe("effort: degraded hosts still consume an accepted model", () => {
   it("warns that :auto cannot be selected and keeps the model default", async () => {
     const { calls, cursor, logs } = await rotate(["p/b:auto", "p/a"], {
       rows,
-      startModel: "p/a",
       exact: { "p/b:auto": "p/b" },
     });
     assert.deepEqual(calls, ["setModel:p/b"]);
@@ -379,7 +365,6 @@ describe("effort: degraded hosts still consume an accepted model", () => {
     ];
     const { calls, cursor, logs } = await rotate(["p/b:hi", "p/a"], {
       rows: fuzzyRows,
-      startModel: "p/a",
       exact: { "p/b:hi": "p/b:high" },
     });
     assert.deepEqual(calls, ["setModel:p/b:high"], "the literal row is applied as-is");
@@ -395,7 +380,6 @@ describe("effort: durable cursor agreement", () => {
     try {
       const { calls } = await rotate(["p/b:high", "p/a"], {
         rows,
-        startModel: "p/a",
         persistCounters: true,
         stateFile,
         exact: { "p/b:high": "p/b" },
@@ -432,7 +416,7 @@ describe("effort: the level is set only after the apply settles and current() ag
       return appliedRow;
     };
     mod.default(harness.pi, { pools: { default: ["p/b:high", "p/a"] } });
-    const models = makeModels(rows, "p/a", { "p/b:high": "p/b" });
+    const models = makeModels(rows, { "p/b:high": "p/b" });
     const ctx = freshMainCtx(models, harness.notified);
     const pending = harness.handlers.session_start({ type: "session_start" }, ctx);
     await appliedCall;
@@ -466,14 +450,14 @@ describe("effort: no request is invented for manual picks or subagents", () => {
     // The role pool's first slot is the raw selector itself: the fake registry
     // maps that spelling to the model the host would resolve, so the intended
     // first slot is eligible and accepted instead of falling to the second.
-    const models = makeModels(rows, undefined, { "p/b:high": "p/b" });
+    const models = makeModels(rows, { "p/b:high": "p/b" });
     const result = await harness.handlers.before_subagent_spawn(
       {
         type: "before_subagent_spawn",
         agent: "reviewer",
         invocationKind: "task",
         modelRole: "@slow",
-        patterns: ["@slow"],
+        patterns: ["pool/slow"],
       },
       { agent: { kind: "sub", name: "task", id: "1" }, models, ui: { notify: () => {} } },
     );

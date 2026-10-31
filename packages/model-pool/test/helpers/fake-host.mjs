@@ -1,11 +1,11 @@
 // Fake OMP host for the `/model-pool` command surface.
 //
 // Mirrors the structural contract `src/index.ts` depends on: `pi.on`,
-// `pi.setModel`, `pi.logger`, an optional `pi.registerCommand`, and a
-// `ctx.ui` with `select` / `input` / `confirm` / `notify`. Dialogs are driven
-// by queues so a test can script exactly what the user picks and can leave a
-// queue empty to exercise "cancelled". Nothing here touches the network or the
-// filesystem.
+// `pi.setModel`, `pi.logger`, an optional `pi.registerCommand`, and an optional
+// `pi.registerProvider` / `pi.unregisterProvider` pair (the pool models are
+// published through it). Dialogs are driven by queues so a test can script
+// exactly what the user picks and can leave a queue empty to exercise
+// "cancelled". Nothing here touches the network or the filesystem.
 
 function parseSelector(spec) {
   // Rich rows (provider, id, name, kind, reasoning, thinking, ...) pass through unchanged.
@@ -130,7 +130,7 @@ export function makeModels(available, currentSpec, roles = {}) {
     return resolveCanonical(text) ?? resolveCanonical(body) ?? undefined;
   }
 
-  if (currentSpec !== undefined && currentSpec !== null) current = find(currentSpec);
+  if (currentSpec !== undefined && currentSpec !== null) current = typeof currentSpec === "object" ? { ...currentSpec } : find(currentSpec);
 
   return {
     list: () => parsed.map((m) => ({ ...m })),
@@ -168,6 +168,13 @@ export function createFakeHost(options = {}) {
   const notified = [];
   const setModels = [];
   const effortCalls = [];
+  // Every `registerProvider` call, in order: [name, config]. `pool` models are
+  // published this way, so a test can assert the host really saw them.
+  const providers = [];
+  const unregisteredProviders = [];
+  // What the host currently has published, so a provider that was removed is
+  // not reported as still live.
+  const published = new Map();
   const command = { registered: false, name: undefined, options: undefined };
   const queues = { select: [], input: [], confirm: [] };
   // Every dialog invocation, for "no dialog was shown" assertions.
@@ -223,6 +230,16 @@ export function createFakeHost(options = {}) {
       error: (...args) => logs.push(["error", args.join(" ")]),
     },
   };
+  if (options.registerProvider !== false) {
+    pi.registerProvider = (name, config) => {
+      providers.push([name, config]);
+      published.set(name, config);
+    };
+    pi.unregisterProvider = (name) => {
+      unregisteredProviders.push(name);
+      published.delete(name);
+    };
+  }
 
   const registerCommandMode =
     options.registerCommand === undefined ? true : options.registerCommand;
@@ -242,6 +259,8 @@ export function createFakeHost(options = {}) {
     logs,
     notified,
     setModels,
+    providers,
+    unregisteredProviders,
     calls,
     queues,
     command,
@@ -251,6 +270,11 @@ export function createFakeHost(options = {}) {
     models: makeModels,
     effortCalls,
     mainCtx: (models, overrides = {}) => makeCtx(host, "main", models, overrides),
+    /** Models the host currently has published under one provider name. */
+    registeredModels: (name) => {
+      const config = published.get(name);
+      return config !== undefined && Array.isArray(config.models) ? config.models : [];
+    },
     subCtx: (models, overrides = {}) => makeCtx(host, "sub", models, overrides),
   };
 
