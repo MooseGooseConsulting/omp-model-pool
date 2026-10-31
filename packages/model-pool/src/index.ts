@@ -557,14 +557,20 @@ let configShape: "nested" | "flat" | "none" = "none";
 /** Content fingerprint of the backing file, re-checked under the edit lock. */
 let configFingerprint: string | undefined;
 
-/** Apply a normalized configuration to the active slots. */
+/**
+ * Apply a normalized configuration to the active slots.
+ *
+ * Pins are pruned here because this is the one place every full replacement of
+ * the pools goes through: a loaded file, the factory's options, and
+ * `configurePools`. Pruning at those call sites left one of them out.
+ */
 function applyNormalized(normalized: ReturnType<typeof normalizeConfig>): void {
   activeConfig.pools = normalized.pools;
   activeConfig.strict = normalized.strict;
   activeConfig.persistCounters = normalized.persistCounters;
   activeConfig.maxFallbacks = normalized.maxFallbacks;
-  prunePinsForConfiguredPools();
   activeConfig.stateFile = normalized.stateFile;
+  prunePinsForConfiguredPools();
 }
 
 /**
