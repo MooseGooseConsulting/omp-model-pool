@@ -26,14 +26,30 @@ function compaction(firstKeptEntryId, id = "compaction") {
 const reset = { type: "reset_boundary", id: "reset" };
 
 test("skill body references accept line selectors and reject resources", () => {
-  const files = skillFiles(catalog);
+  const files = skillFiles(catalog, "win32");
   for (const ref of ["skill://pdf", "skill://pdf/SKILL.md", "skill://pdf/SKILL.md:raw:1-40", "skill://pdf:5-16,960-973", "~/skills/pdf/skill.md:raw:1-40"]) {
-    assert.equal(skillBody(ref, files), "pdf", ref);
+    assert.equal(skillBody(ref, files, "win32"), "pdf", ref);
   }
-  assert.equal(skillBody("c:/SKILLS/images/skill.md:5-16,960-973", files), "images");
+  assert.equal(skillBody("c:/SKILLS/images/skill.md:5-16,960-973", files, "win32"), "images");
   for (const ref of ["skill://pdf/references/SKILL.md", "skill://pdf/example.md:1-3", "~/skills/pdf/example.md", "C:\\Skills\\Images\\assets\\SKILL.md"]) {
-    assert.equal(skillBody(ref, files), undefined, ref);
+    assert.equal(skillBody(ref, files, "win32"), undefined, ref);
   }
+});
+
+test("skill paths only fold case on Windows", () => {
+  const upper = "/Skills/PDF/SKILL.md";
+  const lower = "/Skills/pdf/SKILL.md";
+  const caseCatalog = new Map([
+    ["upper", { ...catalog.get("pdf"), name: "upper", filePath: upper }],
+    ["lower", { ...catalog.get("pdf"), name: "lower", filePath: lower }],
+  ]);
+  const entries = [
+    readCall("upper", upper), readResult("upper"),
+    readCall("lower", lower), readResult("lower"),
+    compaction("compaction"),
+  ];
+  assert.deepEqual(lostSkills(scanTranscript(entries, caseCatalog, "linux"), "compaction", "compaction").gone, ["upper", "lower"]);
+  assert.deepEqual(lostSkills(scanTranscript(entries, caseCatalog, "win32"), "compaction", "compaction").gone, ["lower"]);
 });
 
 test("the latest compaction governs the context start", () => {
@@ -113,6 +129,32 @@ test("a later compaction reports a previously lost skill again only if its note 
   });
   assert.deepEqual(lostSkills(scanTranscript([...entries, compaction("later", "second")], catalog), "later", "second"), {
     gone: ["pdf"], stillInContext: [], unreadHints: [],
+  });
+});
+
+test("a second compaction preserves the states of removed note items", () => {
+  const entries = [
+    note("old-hint", "skill-hint", "pdf", "loaded"),
+    readCall("old-images", "skill://images"), readResult("old-images"),
+    note("first-boundary", "skill-hint", "other"),
+    compaction("first-boundary", "first"),
+    {
+      type: "custom_message",
+      id: "first-note",
+      customType: "skill-compaction-note",
+      details: { skills: [
+        { name: "pdf", ref: "skill://pdf", state: "suggested" },
+        { name: "loaded", ref: "skill://loaded", state: "suggested" },
+        { name: "images", ref: "skill://images", state: "read" },
+        { name: "legacy", ref: "skill://legacy" },
+      ] },
+    },
+    readCall("later-load", "skill://loaded"), readResult("later-load"),
+    note("second-boundary", "skill-hint", "other"),
+    compaction("second-boundary", "second"),
+  ];
+  assert.deepEqual(lostSkills(scanTranscript(entries, catalog), "second-boundary", "second"), {
+    gone: ["images", "legacy", "loaded"], stillInContext: [], unreadHints: ["pdf"],
   });
 });
 

@@ -3,7 +3,7 @@ import * as path from "node:path";
 import type { Candidate } from "./candidates.js";
 import { record, type SessionEntry } from "./host.js";
 
-type Touch = { kind: "hint" | "note" | "load"; name: string; index: number };
+type Touch = { kind: "hint" | "read-note" | "suggested-note" | "load"; name: string; index: number };
 interface TranscriptScan {
   touches: Touch[];
   indices: Map<string, number>;
@@ -12,25 +12,26 @@ interface TranscriptScan {
   contextStart: number;
 }
 
-function normalizedPath(value: string) {
+function normalizedPath(value: string, platform: NodeJS.Platform) {
   const expanded = /^~[\\/]/.test(value) ? path.join(os.homedir(), value.slice(2)) : value;
   const resolved = /^[a-z]:[\\/]/i.test(expanded) ? path.win32.normalize(expanded) : path.resolve(expanded);
-  return resolved.replaceAll("\\", "/").toLowerCase();
+  const normalized = resolved.replaceAll("\\", "/");
+  return platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
-export function skillBody(value: unknown, files: ReadonlyMap<string, string>): string | undefined {
+export function skillBody(value: unknown, files: ReadonlyMap<string, string>, platform: NodeJS.Platform = process.platform): string | undefined {
   if (typeof value !== "string") return;
   const body = value.replace(/(?::(?:raw|-?\d+(?:[-+]\d*)?(?:,-?\d+(?:[-+]\d*)?)*))+$/, "");
   if (body.startsWith("skill://")) return /^skill:\/\/([^/\\:]+)(?:\/SKILL\.md)?$/.exec(body)?.[1];
-  return files.get(normalizedPath(body));
+  return files.get(normalizedPath(body, platform));
 }
 
-export function skillFiles(catalog: ReadonlyMap<string, Candidate>): Map<string, string> {
-  return new Map(Array.from(catalog.values(), skill => [normalizedPath(skill.filePath), skill.name] as const));
+export function skillFiles(catalog: ReadonlyMap<string, Candidate>, platform: NodeJS.Platform = process.platform): Map<string, string> {
+  return new Map(Array.from(catalog.values(), skill => [normalizedPath(skill.filePath, platform), skill.name] as const));
 }
 
-export function scanTranscript(entries: readonly SessionEntry[], catalog: ReadonlyMap<string, Candidate>): TranscriptScan {
-  const files = skillFiles(catalog);
+export function scanTranscript(entries: readonly SessionEntry[], catalog: ReadonlyMap<string, Candidate>, platform: NodeJS.Platform = process.platform): TranscriptScan {
+  const files = skillFiles(catalog, platform);
   const indices = new Map<string, number>();
   const pending = new Map<string, string>();
   const touches: Touch[] = [];
@@ -53,10 +54,11 @@ export function scanTranscript(entries: readonly SessionEntry[], catalog: Readon
       } else if (entry.customType === "skill-hint" || entry.customType === "skill-compaction-note") {
         const skills = details?.skills;
         if (!Array.isArray(skills)) continue;
-        const kind = entry.customType === "skill-hint" ? "hint" : "note";
         for (const skill of skills) {
-          const name = record(skill)?.name;
-          if (typeof name === "string") touches.push({ kind, name, index });
+          const item = record(skill);
+          if (typeof item?.name !== "string") continue;
+          const kind = entry.customType === "skill-hint" ? "hint" : item.state === "suggested" ? "suggested-note" : "read-note";
+          touches.push({ kind, name: item.name, index });
         }
       }
     } else if (entry.type === "message" && "message" in entry) {
@@ -65,7 +67,7 @@ export function scanTranscript(entries: readonly SessionEntry[], catalog: Readon
         for (const item of message.content) {
           const call = record(item);
           if (call?.type !== "toolCall" || call.name !== "read" || typeof call.id !== "string") continue;
-          const name = skillBody(record(call.arguments)?.path, files);
+          const name = skillBody(record(call.arguments)?.path, files, platform);
           if (name) pending.set(call.id, name);
         }
       } else if (message.role === "toolResult" && "toolCallId" in message) {
@@ -95,10 +97,10 @@ export function lostSkills(scan: TranscriptScan, boundaryEntryId: string, compac
     if (index < resetStart) continue;
     if (kind === "load" || index >= boundary) unreadHints.delete(name);
     if (index >= boundary) {
-      if (kind !== "hint") gone.delete(name);
+      if (kind === "load" || kind === "read-note") gone.delete(name);
       if (kind === "load") stillInContext.add(name);
     } else if (index >= previousStart) {
-      if (kind === "hint") unreadHints.add(name);
+      if (kind === "hint" || kind === "suggested-note") unreadHints.add(name);
       else gone.add(name);
     }
   }
