@@ -1,0 +1,96 @@
+export interface Skill {
+  name: string;
+  description: string;
+  filePath: string;
+  hide?: boolean;
+}
+
+interface CompactionEntry {
+  type: "compaction";
+  id: string;
+  firstKeptEntryId: string;
+}
+
+// The selector only inspects these entry and message variants.
+export type SessionEntry = CompactionEntry
+  | { type: "custom_message"; id: string; customType: string; details?: unknown }
+  | { type: "message"; id: string; message: SessionMessage }
+  | { type: string; id: string };
+
+type SessionMessage =
+  | { role: "assistant"; content: readonly unknown[] }
+  | { role: "toolResult"; toolCallId: string; toolName: string; isError?: boolean }
+  | { role: string };
+
+export interface ExtensionContext {
+  agent: { kind: string; name: string; id: string; parentId?: string };
+  cwd: string;
+  sessionManager: { getSessionId(): string; getBranch(): readonly SessionEntry[] };
+  modelRegistry: unknown;
+  model?: unknown;
+  isIdle(): boolean;
+}
+
+export interface CustomMessage {
+  customType: "skill-hint" | "skill-compaction-note";
+  display: true;
+  attribution: "agent";
+  content: string;
+  details: { skills: { name: string; ref: string; p?: number; state?: "read" | "suggested" }[] };
+}
+
+export interface ExtensionAPI {
+  pi: {
+    settings: unknown;
+    getActiveSkills(): readonly Skill[];
+    loadSkillsFromDir(options: { dir: string; source: string }): Promise<{ skills: readonly Skill[] }>;
+    getAgentDir(): string;
+  };
+  setLabel(label: string): void;
+  sendMessage(message: CustomMessage, options: { deliverAs: "nextTurn" | "aside" }): void;
+  on(event: "before_agent_start", handler: (event: { reason: string; prompt: string }, ctx: ExtensionContext) => Promise<{ message: CustomMessage } | undefined>): void;
+  on(event: "session_compact", handler: (event: { compactionEntry: CompactionEntry }, ctx: ExtensionContext) => Promise<void>): void;
+  on(event: "tool_result", handler: (event: { toolName: string; isError?: boolean; input: unknown }, ctx: ExtensionContext) => Promise<void>): void;
+}
+
+export interface Question {
+  type: "noul";
+  instructions: string;
+  criteria: { true: string; false: string };
+}
+
+export interface JudgeRequest {
+  state: { request: string; skills: Record<string, string> };
+  questions: Record<string, Question>;
+}
+
+export type JudgeAnswers = Record<string, { type: "noul"; noul: number } | undefined>;
+
+export interface JudgeResult {
+  provider: string;
+  model: string;
+  answers: JudgeAnswers;
+}
+
+type JudgeOptions = { signal: AbortSignal };
+
+export interface JudgmentModule {
+  journalJudgmentUsage(manager: ExtensionContext["sessionManager"]): ((usage: unknown) => void) | undefined;
+  resolveJudge(deps: {
+    settings: ExtensionAPI["pi"]["settings"];
+    registry: ExtensionContext["modelRegistry"];
+    sessionModel: ExtensionContext["model"];
+    sessionId: string;
+    purpose: string;
+    onUsage: ReturnType<JudgmentModule["journalJudgmentUsage"]>;
+  }): {
+    withCandidate(
+      run: (candidate: { judge(request: JudgeRequest, options: JudgeOptions): Promise<JudgeResult> }, kind: string) => Promise<JudgeResult>,
+      options: JudgeOptions,
+    ): Promise<JudgeResult>;
+  };
+}
+
+export function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" ? value as Record<string, unknown> : undefined;
+}

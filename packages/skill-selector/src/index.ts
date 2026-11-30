@@ -1,0 +1,177 @@
+import { createHash } from "node:crypto";
+import * as path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { createCandidateSource, type Candidate } from "./candidates.js";
+import { record, type CustomMessage, type ExtensionAPI, type ExtensionContext, type JudgeRequest } from "./host.js";
+import { askJudge, buildRequest, hintMessage, invokedSkill, pick } from "./judge.js";
+import { createLog } from "./log.js";
+import { lostSkills, scanTranscript, skillBody, skillFiles } from "./transcript.js";
+
+function promptFields(prompt: string) {
+  return { promptChars: prompt.length, promptHash: createHash("sha256").update(prompt).digest("hex").slice(0, 12) };
+}
+
+function isAdvisor({ id, name }: ExtensionContext["agent"]): boolean {
+  return id === "advisor" || name === "advisor";
+}
+
+const deadlineExceeded = Symbol("skill selector deadline exceeded");
+type HintPromise = Promise<{ message: CustomMessage } | undefined>;
+
+export default function (pi: ExtensionAPI): void {
+  const candidates = createCandidateSource(pi);
+  const writeLog = createLog(pi.pi.getAgentDir());
+  let memo: { sessionId: string; key: string; promise: HintPromise } | undefined;
+
+  function log(ctx: ExtensionContext, sessionId: string, event: string, fields: Record<string, unknown>) {
+    const { kind, name, id, parentId } = ctx.agent;
+    writeLog(sessionId, event, { ...fields, agent: { kind, name, id, ...(parentId === undefined ? {} : { parentId }) } });
+  }
+
+  pi.setLabel("Skill selector");
+  pi.on("before_agent_start", async (event, ctx) => {
+    const start = performance.now();
+    const configuredTimeout = Number(process.env.SKILL_SELECTOR_TIMEOUT_MS);
+    const deadline = start + (Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 2000);
+    if (event.reason !== "prompt" || isAdvisor(ctx.agent)) return;
+    const prompt = event.prompt.trim();
+    const sessionId = ctx.sessionManager.getSessionId();
+    const promptInfo = promptFields(prompt);
+    const name = invokedSkill(prompt);
+    if (name !== undefined) {
+      log(ctx, sessionId, "skip", { reason: "skill-invocation", name, ...promptInfo });
+      return;
+    }
+    // Skip short acknowledgements without treating longer unspaced requests as acknowledgements.
+    if (prompt.length <= 16 && !/\s/.test(prompt)) {
+      log(ctx, sessionId, "skip", { reason: "short", ...promptInfo });
+      return;
+    }
+    const folders: Record<string, number> = Object.create(null);
+    const inContext: string[] = [];
+    const fields = { ...promptInfo, candidates: 0, folders, inContext };
+    const timer = new AbortController();
+    let ownPromise: HintPromise | undefined;
+    function timeLeft() {
+      const ms = deadline - performance.now();
+      if (ms <= 0) throw deadlineExceeded;
+      return ms;
+    }
+    async function select() {
+      const catalog = await candidates.list(ctx.cwd);
+      timeLeft();
+      const { touches, contextStart } = scanTranscript(ctx.sessionManager.getBranch(), catalog, ctx.cwd);
+      const visible = new Set<string>();
+      for (const touch of touches) {
+        if (touch.index >= contextStart) visible.add(touch.name);
+      }
+      const remaining: Candidate[] = [];
+      for (const skill of catalog.values()) {
+        if (visible.has(skill.name)) inContext.push(skill.name);
+        else remaining.push(skill);
+      }
+      fields.candidates = remaining.length;
+      timeLeft();
+      if (!remaining.length) {
+        log(ctx, sessionId, "skip", { reason: "no-candidates", ...promptInfo });
+        return;
+      }
+      const request = buildRequest(prompt, remaining);
+      const key = createHash("sha256").update(JSON.stringify(request.state)).digest("hex");
+      if (memo?.sessionId === sessionId && memo.key === key) {
+        const hint = await memo.promise;
+        timeLeft();
+        return hint;
+      }
+      ownPromise = judgeHint(remaining, request).catch(error => {
+        evictOwnAttempt();
+        throw error;
+      });
+      memo = { sessionId, key, promise: ownPromise };
+      return ownPromise;
+    }
+    function evictOwnAttempt() {
+      if (ownPromise && memo?.promise === ownPromise) memo = undefined;
+    }
+    async function judgeHint(remaining: Candidate[], request: JudgeRequest) {
+      for (const skill of remaining) {
+        const root = path.dirname(path.dirname(skill.filePath));
+        folders[root] = (folders[root] ?? 0) + 1;
+      }
+      const timeoutMs = Math.floor(timeLeft());
+      if (timeoutMs < 1) throw deadlineExceeded;
+      const result = await askJudge(pi, ctx, request, timeoutMs);
+      timeLeft();
+      const { ranked, picked } = pick(result.answers, remaining);
+      const hint = hintMessage(picked);
+      timeLeft();
+      log(ctx, sessionId, "judge", {
+        ...fields,
+        model: `${result.provider}/${result.model}`,
+        ms: Math.round(performance.now() - start),
+        top: ranked.slice(0, 5).map(({ skill, p }) => [skill.name, p]),
+        hinted: picked.map(({ skill }) => skill.name),
+      });
+      return hint;
+    }
+    try {
+      const timeout = delay(Math.ceil(timeLeft()), undefined, { signal: timer.signal }).then(() => {
+        throw deadlineExceeded;
+      });
+      return await Promise.race([timeout, select()]);
+    } catch (error) {
+      evictOwnAttempt();
+      // Provider errors may echo request text, so the message is logged only when debugging is asked for.
+      const timedOut = error === deadlineExceeded || performance.now() >= deadline || record(error)?.name === "TimeoutError";
+      const name = record(error)?.name;
+      log(ctx, sessionId, "judge-failed", {
+        ...fields,
+        error: timedOut ? "timeout" : typeof name === "string" ? name : "unknown",
+        ...(process.env.SKILL_SELECTOR_DEBUG && error instanceof Error ? { detail: error.message.slice(0, 300) } : {}),
+        ms: Math.round(performance.now() - start),
+      });
+    } finally {
+      timer.abort();
+    }
+  });
+
+  pi.on("session_compact", async (event, ctx) => {
+    const catalog = await candidates.list(ctx.cwd);
+    const scan = scanTranscript(ctx.sessionManager.getBranch(), catalog, ctx.cwd);
+    const entry = event.compactionEntry;
+    const { gone, stillInContext, unreadHints } = lostSkills(scan, entry.firstKeptEntryId, entry.id);
+    if (!gone.length && !unreadHints.length) return;
+    function describe(name: string, state: "read" | "suggested") {
+      return { name, ref: catalog.get(name)?.ref ?? `skill://${name}`, state };
+    }
+    const read = gone.map(name => describe(name, "read"));
+    const suggested = unreadHints.map(name => describe(name, "suggested"));
+    const references = (skills: typeof read) => skills.map(({ name, ref }) => `${name} (read ${ref})`).join(", ");
+    const content = [];
+    if (read.length) {
+      content.push(`Skill selector: this conversation was just compacted, and the instructions of skills read earlier are no longer in context: ${references(read)}. Re-read one if the work still depends on it.`);
+    }
+    if (suggested.length) {
+      content.push(`Skills suggested earlier and not yet read are also out of context: ${references(suggested)}.`);
+    }
+    // Mid-run, "nextTurn" would hold the note until the next user prompt.
+    // Idle, "aside" would start a turn nobody asked for.
+    const deliverAs = ctx.isIdle() ? "nextTurn" : "aside";
+    log(ctx, ctx.sessionManager.getSessionId(), "compaction", { gone, stillInContext, unreadHints, deliverAs });
+    pi.sendMessage({
+      customType: "skill-compaction-note",
+      display: true,
+      attribution: "agent",
+      content: content.join(" "),
+      details: { skills: [...read, ...suggested] },
+    }, { deliverAs });
+  });
+
+  pi.on("tool_result", async (event, ctx) => {
+    if (isAdvisor(ctx.agent) || event.toolName !== "read" || event.isError === true) return;
+    const ref = record(event.input)?.path;
+    if (typeof ref !== "string" || (!ref.startsWith("skill://") && !ref.toLowerCase().includes("skill.md"))) return;
+    const name = skillBody(ref, skillFiles(await candidates.list(ctx.cwd), ctx.cwd), ctx.cwd);
+    if (name) log(ctx, ctx.sessionManager.getSessionId(), "load", { name, ref });
+  });
+}

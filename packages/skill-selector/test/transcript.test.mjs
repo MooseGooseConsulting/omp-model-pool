@@ -1,0 +1,188 @@
+import assert from "node:assert/strict";
+import * as path from "node:path";
+import test from "node:test";
+import { lostSkills, scanTranscript, skillBody, skillFiles } from "../dist/transcript.js";
+
+const cwd = process.cwd();
+
+const catalog = new Map([
+  ["pdf", { name: "pdf", description: "Merge PDFs", filePath: "~/Skills/PDF/SKILL.md", ref: "skill://pdf" }],
+  ["images", { name: "images", description: "Edit images", filePath: "C:\\Skills\\Images\\SKILL.md", ref: "skill://images" }],
+]);
+
+function readCall(id, path) {
+  return { type: "message", id, message: { role: "assistant", content: [{ type: "toolCall", id, name: "read", arguments: { path } }] } };
+}
+
+function readResult(toolCallId, isError = false) {
+  return { type: "message", id: `${toolCallId}-result`, message: { role: "toolResult", toolCallId, toolName: "read", isError } };
+}
+
+function note(id, customType, ...names) {
+  return { type: "custom_message", id, customType, details: { skills: names.map(name => ({ name })) } };
+}
+
+function compaction(firstKeptEntryId, id = "compaction") {
+  return { type: "compaction", id, firstKeptEntryId };
+}
+
+const reset = { type: "reset_boundary", id: "reset" };
+
+test("skill body references accept line selectors and reject resources", () => {
+  const files = skillFiles(catalog, cwd, "win32");
+  for (const ref of ["skill://pdf", "skill://pdf/SKILL.md", "skill://pdf/SKILL.md:raw:1-40", "skill://pdf:5-16,960-973", "~/skills/pdf/skill.md:raw:1-40"]) {
+    assert.equal(skillBody(ref, files, cwd, "win32"), "pdf", ref);
+  }
+  assert.equal(skillBody("c:/SKILLS/images/skill.md:5-16,960-973", files, cwd, "win32"), "images");
+  for (const ref of ["skill://pdf/references/SKILL.md", "skill://pdf/example.md:1-3", "~/skills/pdf/example.md", "C:\\Skills\\Images\\assets\\SKILL.md"]) {
+    assert.equal(skillBody(ref, files, cwd, "win32"), undefined, ref);
+  }
+});
+
+test("relative skill reads resolve from the agent's working directory", () => {
+  const agentCwd = path.join(cwd, "agent-workspace");
+  const ref = ".agents/skills/local/SKILL.md";
+  const localCatalog = new Map([
+    ["local", { name: "local", description: "Local skill", filePath: path.join(agentCwd, ref), ref: "skill://local" }],
+  ]);
+  const entries = [readCall("local", ref), readResult("local")];
+  assert.deepEqual(scanTranscript(entries, localCatalog, agentCwd).touches, [{ kind: "load", name: "local", index: 1 }]);
+  assert.deepEqual(scanTranscript(entries, localCatalog, cwd).touches, []);
+});
+
+test("skill paths only fold case on Windows", () => {
+  const upper = "/Skills/PDF/SKILL.md";
+  const lower = "/Skills/pdf/SKILL.md";
+  const caseCatalog = new Map([
+    ["upper", { ...catalog.get("pdf"), name: "upper", filePath: upper }],
+    ["lower", { ...catalog.get("pdf"), name: "lower", filePath: lower }],
+  ]);
+  const entries = [
+    readCall("upper", upper), readResult("upper"),
+    readCall("lower", lower), readResult("lower"),
+    compaction("compaction"),
+  ];
+  assert.deepEqual(lostSkills(scanTranscript(entries, caseCatalog, cwd, "linux"), "compaction", "compaction").gone, ["upper", "lower"]);
+  assert.deepEqual(lostSkills(scanTranscript(entries, caseCatalog, cwd, "win32"), "compaction", "compaction").gone, ["lower"]);
+});
+
+test("the latest compaction governs the context start", () => {
+  const call = readCall("read-pdf", "skill://pdf");
+  const result = readResult("read-pdf");
+  assert.equal(scanTranscript([call, result], catalog, cwd).contextStart, 0);
+  assert.equal(scanTranscript([call, result, compaction(result.id)], catalog, cwd).contextStart, 1);
+  assert.equal(scanTranscript([call, result, compaction("missing")], catalog, cwd).contextStart, 2);
+});
+
+test("failed reads do not count as loads", () => {
+  const { touches } = scanTranscript([
+    readCall("failed", "skill://pdf"), readResult("failed", true),
+    readCall("success", "skill://images"), readResult("success"),
+  ], catalog, cwd);
+  assert.deepEqual(touches, [{ kind: "load", name: "images", index: 3 }]);
+});
+
+test("compaction reports earlier loads unless re-read or already noted after the boundary", () => {
+  const scan = scanTranscript([
+    readCall("old-pdf", "skill://pdf"), readResult("old-pdf"),
+    readCall("old-images", "skill://images"), readResult("old-images"),
+    readCall("old-notes", "skill://notes"), readResult("old-notes"),
+    note("kept-hint", "skill-hint", "pdf"),
+    readCall("new-images", "skill://images"), readResult("new-images"),
+    note("kept-note", "skill-compaction-note", "notes"),
+    compaction("kept-hint"),
+  ], catalog, cwd);
+  assert.deepEqual(lostSkills(scan, "kept-hint", "compaction"), { gone: ["pdf"], stillInContext: ["images"], unreadHints: [] });
+  assert.deepEqual(lostSkills(scan, "missing", "compaction"), { gone: ["pdf", "images", "notes"], stillInContext: [], unreadHints: [] });
+});
+
+test("a reset starts a fresh context after a prior compaction", () => {
+  const entries = [
+    readCall("old-pdf", "skill://pdf"), readResult("old-pdf"),
+    compaction("old-pdf"),
+    reset,
+  ];
+  assert.equal(scanTranscript(entries, catalog, cwd).contextStart, 4);
+  assert.equal(scanTranscript([...entries, note("new-hint", "skill-hint", "pdf")], catalog, cwd).contextStart, 4);
+});
+
+test("a later compaction cannot keep pre-reset entries or report them lost", () => {
+  const entries = [
+    readCall("old-pdf", "skill://pdf"), readResult("old-pdf"),
+    note("old-hint", "skill-hint", "notes"),
+    reset,
+    readCall("new-images", "skill://images"), readResult("new-images"),
+    note("kept-hint", "skill-hint", "pdf"),
+  ];
+  const overlapping = scanTranscript([...entries, compaction("old-pdf")], catalog, cwd);
+  assert.equal(overlapping.contextStart, 4);
+  assert.deepEqual(lostSkills(overlapping, "old-pdf", "compaction"), {
+    gone: [], stillInContext: ["images"], unreadHints: [],
+  });
+  const postReset = scanTranscript([...entries, compaction("kept-hint")], catalog, cwd);
+  assert.equal(postReset.contextStart, 6);
+  assert.deepEqual(lostSkills(postReset, "kept-hint", "compaction"), {
+    gone: ["images"], stillInContext: [], unreadHints: [],
+  });
+});
+
+test("a later compaction reports a previously lost skill again only if its note is removed", () => {
+  const entries = [
+    readCall("old-pdf", "skill://pdf"), readResult("old-pdf"),
+    readCall("old-images", "skill://images"), readResult("old-images"),
+    note("first-boundary", "skill-hint", "pdf"),
+    compaction("first-boundary", "first"),
+  ];
+  assert.deepEqual(lostSkills(scanTranscript(entries, catalog, cwd), "first-boundary", "first"), {
+    gone: ["pdf", "images"], stillInContext: [], unreadHints: [],
+  });
+
+  entries.push(note("pdf-note", "skill-compaction-note", "pdf"), note("later", "skill-hint", "pdf"));
+  assert.deepEqual(lostSkills(scanTranscript([...entries, compaction("pdf-note", "second")], catalog, cwd), "pdf-note", "second"), {
+    gone: [], stillInContext: [], unreadHints: [],
+  });
+  assert.deepEqual(lostSkills(scanTranscript([...entries, compaction("later", "second")], catalog, cwd), "later", "second"), {
+    gone: ["pdf"], stillInContext: [], unreadHints: [],
+  });
+});
+
+test("a second compaction preserves the states of removed note items", () => {
+  const entries = [
+    note("old-hint", "skill-hint", "pdf", "loaded"),
+    readCall("old-images", "skill://images"), readResult("old-images"),
+    note("first-boundary", "skill-hint", "other"),
+    compaction("first-boundary", "first"),
+    {
+      type: "custom_message",
+      id: "first-note",
+      customType: "skill-compaction-note",
+      details: { skills: [
+        { name: "pdf", ref: "skill://pdf", state: "suggested" },
+        { name: "loaded", ref: "skill://loaded", state: "suggested" },
+        { name: "images", ref: "skill://images", state: "read" },
+        { name: "legacy", ref: "skill://legacy" },
+      ] },
+    },
+    readCall("later-load", "skill://loaded"), readResult("later-load"),
+    note("second-boundary", "skill-hint", "other"),
+    compaction("second-boundary", "second"),
+  ];
+  assert.deepEqual(lostSkills(scanTranscript(entries, catalog, cwd), "second-boundary", "second"), {
+    gone: ["images", "legacy", "loaded"], stillInContext: [], unreadHints: ["pdf"],
+  });
+});
+
+test("compaction reports only removed unread hints with no surviving hint or note", () => {
+  const scan = scanTranscript([
+    note("old-hint", "skill-hint", "unread", "pdf", "images", "repeated", "noted", "failed"),
+    readCall("old-pdf", "skill://pdf"), readResult("old-pdf"),
+    readCall("failed-read", "skill://failed"), readResult("failed-read", true),
+    note("repeated-hint", "skill-hint", "repeated"),
+    note("kept-note", "skill-compaction-note", "noted"),
+    readCall("kept-images", "skill://images"), readResult("kept-images"),
+    compaction("repeated-hint"),
+  ], catalog, cwd);
+  assert.deepEqual(lostSkills(scan, "repeated-hint", "compaction"), {
+    gone: ["pdf"], stillInContext: ["images"], unreadHints: ["unread", "failed"],
+  });
+});
