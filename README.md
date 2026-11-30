@@ -21,6 +21,15 @@ omp --extension ./packages/model-pool/src/index.ts
 The package declares `omp.extensions: ["./src/index.ts"]` in its manifest, so no
 OMP fork is required. Distribute it via npm or a Git/marketplace entry.
 
+### Upgrading from a checkout that had `mistral-live`
+
+`packages/mistral-live` (`omp-mistral-live`) was removed. If you installed it, run
+`omp plugin uninstall omp-mistral-live` and drop any `--extension` path or
+`extensions:` entry pointing at `packages/mistral-live/src/mistral-live.ts`, since
+that file no longer exists. `OMP_MISTRAL_LIVE_BASE_URL` and
+`OMP_MISTRAL_LIVE_DISABLE` no longer do anything: Mistral models come from OMP's
+own catalog again.
+
 ## The rotation extension
 
 Every child resolving via `@slow` gets `slow[0]`, then `slow[1]`, then
