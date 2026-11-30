@@ -1,31 +1,25 @@
-# omp extensions
+# omp-model-pool
 
-Two independent [oh-my-pi](https://github.com/can1357/oh-my-pi) extensions in one
-repo. They share no code and install separately:
+This workspace contains one [oh-my-pi](https://github.com/can1357/oh-my-pi)
+extension package:
 
 | Package | Extension | What it does |
 |---|---|---|
 | [`packages/model-pool`](packages/model-pool) | `omp-model-pool` | Round-robin model rotation: every new subagent spawn takes the next model in its role's pool (plus opt-in main-session rotation). |
-| [`packages/mistral-live`](packages/mistral-live) | `omp-mistral-live` | Authoritative live Mistral discovery: OMP treats the live `/v1/models` chat roster as the catalog instead of retired bundled ids. |
-
-The rest of this README documents the rotation extension; discovery is described
-in its own package README.
 
 ## Install
 
-Install each package you want:
+Install the package:
 
 ```bash
 omp install ./packages/model-pool
-omp install ./packages/mistral-live
-# or, from a package dir in a dev checkout: `omp install .`
+# or, from the package dir in a dev checkout: `omp install .`
 # or, for a dev checkout:
 omp --extension ./packages/model-pool/src/index.ts
 ```
 
-Each package declares its own manifest entry — `omp.extensions: ["./src/index.ts"]`
-for the pool, `["./src/mistral-live.ts"]` for discovery — so no OMP fork is
-required. Distribute each via npm or a Git/marketplace entry.
+The package declares `omp.extensions: ["./src/index.ts"]` in its manifest, so no
+OMP fork is required. Distribute it via npm or a Git/marketplace entry.
 
 ## The rotation extension
 
@@ -37,24 +31,6 @@ Authoritative event reference:
 `can1357/oh-my-pi` main `docs/extensions.md`
 (`before_subagent_spawn → { model, block, reason, note }`).
 The `omp.sh` site docs omit this event; the GitHub doc wins on conflict.
-
-## Included extension: `mistral-live`
-
-`packages/mistral-live/src/mistral-live.ts` registers Mistral with
-`fetchDynamicModels` so OMP treats Mistral's live `GET /v1/models` chat roster
-(`capabilities.completion_chat === true`) as authoritative instead of merging
-retired static bundled IDs that fail at runtime with `HTTP 400 invalid_model`.
-
-- **Zero hardcoded model IDs:** newly released Mistral chat models appear
-  automatically on refresh; retired IDs disappear automatically.
-- **Auth preserved:** uses your existing OMP Mistral credential without overriding
-  `apiKey`.
-- **Fail-safe cache fallback:** network/auth/schema failures throw so OMP keeps
-  its last cached catalog rather than emptying Mistral models.
-- **Controls:** set `OMP_MISTRAL_LIVE_BASE_URL` to replace the Mistral base
-  URL for discovery **and** chat inference, or `OMP_MISTRAL_LIVE_DISABLE=1` to
-  disable the extension without uninstalling the package. Details in the
-  package README.
 
 ## Configure
 
@@ -503,10 +479,7 @@ Every assertion is taken from the host's own record, never the extension's log:
   proves in-process wraparound and that the counter is keyed by role, not by
   agent name;
 - a pool whose only entry is unavailable leaves the spawn on its pinned model
-  (fail open) without a wire request for the missing entry;
-- three successive `mistral models refresh` runs against the fixture prove live
-  discovery: a new roster appears, a retired id disappears, and a malformed
-  response keeps the previous catalog.
+  (fail open) without a wire request for the missing entry.
 
 An absent binary, a timeout, a CLI error, a malformed transcript or a model
 mismatch fails the suite. CI pins the published `omp-linux-x64` v19.2.1 asset
@@ -526,20 +499,17 @@ free-only:
   (`"0"`), so zero is accepted as a number or a numeric string; `"-1"`, blank,
   boolean and null pricing are unknown, never free. IDs must be concrete
   `owner/model:free` entries — routing aliases and upstream pins are rejected;
-- credentials come from `KILO_API_KEY` / `OPENROUTER_API_KEY` /
-  `MISTRAL_API_KEY` when exported. Credentials are environment-only: they are
-  never extracted from OMP's configuration or profile, a key is never printed,
-  never written to disk and never placed in the sandbox environment;
+- credentials come from `KILO_API_KEY` / `OPENROUTER_API_KEY` when exported.
+  Credentials are environment-only: they are never extracted from OMP's
+  configuration or profile, a key is never printed, never written to disk and
+  never placed in the sandbox environment;
 - a test-only loopback relay admits only the allowlisted chat path and exact
   model id, forwards only `messages`, `model`, `stream` and a bounded
   `max_tokens` with the real bearer, and never retries; the sandbox knows only
   the verified free rows, so no fallback can reach a paid model;
 - two fresh processes rotate `[B, A]` with the start pinned outside the pool,
   asserting the assistant turn's recorded model and the durable cursor (`1`
-  then `0`), then an exact `--resume` must not re-rotate;
-- Mistral is checked independently: `fetchMistralLiveModels` is called against
-  the official catalog and must return a non-empty chat roster with positive
-  limits.
+  then `0`), then an exact `--resume` must not re-rotate.
 
 A provider failure may skip a turn only when the relay observed the matching
 admitted request, and a skip is reported as a skip — never as a pass. Missing

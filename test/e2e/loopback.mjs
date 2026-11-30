@@ -3,14 +3,10 @@
 // One HTTP server bound to 127.0.0.1 answers everything the cases need and
 // nothing else:
 //   * `POST /v1/chat/completions` — OpenAI Chat Completions shaped as SSE,
-//     with its branch chosen from the request's own shape (see below);
-//   * `GET /v1/models` — a Mistral-shaped roster queue, one entry per
-//     `models refresh` the mistral-live case performs.
+//     with its branch chosen from the request's own shape (see below).
 //
 // Invariants this module keeps:
-//   * Nothing that could identify a credential is recorded or printed: the
-//     Authorization header is only ever compared against the dummy fixture
-//     key, and requests are reduced to routing facts
+//   * Requests are reduced to routing facts
 //     (`path`, `model`, `reasoningEffort`, `tools`, `hasToolMessage`) plus the
 //     response outcome (`outcome`, `status`) — never bodies or headers.
 //   * Proxy-shaped traffic (absolute-form request line, CONNECT) is destroyed
@@ -30,8 +26,6 @@ const CHAT_PATH = "/v1/chat/completions";
 export const FIXTURE_PROVIDER = "pool-fixture";
 /** Dummy bearer on the pool-fixture chat provider row. */
 export const FIXTURE_API_KEY = "pool-fixture-key";
-/** Dummy bearer the mistral-live case sends on `GET /v1/models` (mirrors its MISTRAL_API_KEY). */
-export const MISTRAL_FIXTURE_API_KEY = "mistral-fixture-key";
 
 /** Exact model rows the generated models.yml declares. */
 export const FIXTURE_MODEL_IDS = ["pin", "a", "b", "slow-a", "slow-b"];
@@ -83,24 +77,21 @@ function normalizeEffort(value) {
  * Start the fixture. Resolves once the server is listening.
  *
  * Returns live captures/rejections arrays plus the small control surface the
- * suite needs (roster queue per refresh, delegation script per run, stats,
- * close). The returned `captures` match the capture contract:
+ * suite needs (delegation script per run, stats, close). The returned
+ * `captures` match the capture contract:
  * `{ path, model, reasoningEffort, outcome, status }` plus the two
  * response-shaping facts (`tools`, `hasToolMessage`) the model-match
  * assertions need. `outcome` is `"ok"` for a served SSE answer and `"error"`
  * for an injected failure, whose `status` is the status the fixture actually
  * sent — so a case can count forced failures without parsing rejections.
  */
-export async function startLoopbackFixture({ provider = FIXTURE_PROVIDER, apiKey = FIXTURE_API_KEY, mistralApiKey = MISTRAL_FIXTURE_API_KEY, maxCapturedRequests = 300 } = {}) {
+export async function startLoopbackFixture({ provider = FIXTURE_PROVIDER, maxCapturedRequests = 300 } = {}) {
   const state = {
     captures: [],
     rejections: [],
-    rosterQueue: [],
     delegationScript: [],
     delegationEmitted: 0,
     chatRequests: 0,
-    modelsRequests: 0,
-    unauthenticatedModelsRequests: 0,
     refusedConnections: 0,
     overrun: false,
     responseCounter: 0,
@@ -109,7 +100,7 @@ export async function startLoopbackFixture({ provider = FIXTURE_PROVIDER, apiKey
   };
 
   const server = createServer((req, res) => {
-    void serveRequest(req, res, state, { provider, apiKey, mistralApiKey, maxCapturedRequests });
+    void serveRequest(req, res, state, { provider, maxCapturedRequests });
   });
   // A CONNECT attempt means some client resolved a host through us as an HTTP
   // proxy. Destroy the socket; no tunnel, no response, no outbound dial.
@@ -134,10 +125,6 @@ export async function startLoopbackFixture({ provider = FIXTURE_PROVIDER, apiKey
       state.delegationScript = [...plan];
       state.delegationEmitted = 0;
     },
-    /** Queue the next `/v1/models` payload; one entry is consumed per authenticated refresh. */
-    enqueueMistralRoster(payload) {
-      state.rosterQueue.push(payload);
-    },
     /**
      * Fail requests for one model with `status`. `times` defaults to every
      * attempt; the request is still captured — with `outcome: "error"` and
@@ -155,8 +142,6 @@ export async function startLoopbackFixture({ provider = FIXTURE_PROVIDER, apiKey
     stats() {
       return {
         chatRequests: state.chatRequests,
-        modelsRequests: state.modelsRequests,
-        unauthenticatedModelsRequests: state.unauthenticatedModelsRequests,
         refusedConnections: state.refusedConnections,
         overrun: state.overrun,
       };
@@ -180,7 +165,7 @@ export async function startLoopbackFixture({ provider = FIXTURE_PROVIDER, apiKey
   };
 }
 
-async function serveRequest(req, res, state, { provider, apiKey, mistralApiKey, maxCapturedRequests }) {
+async function serveRequest(req, res, state, { provider, maxCapturedRequests }) {
   try {
     // Absolute-form request line = HTTP proxy traffic that ignored NO_PROXY.
     // Refuse without a response: nothing here may open an outbound connection.
@@ -190,12 +175,8 @@ async function serveRequest(req, res, state, { provider, apiKey, mistralApiKey, 
       return;
     }
     const method = (req.method ?? "").toUpperCase();
-    if (method === "GET" && req.url === "/v1/models") {
-      serveMistralRoster(req, res, state, mistralApiKey);
-      return;
-    }
     if (method !== "POST" || req.url !== "/v1/chat/completions") {
-      rejectRequest(res, state, `unexpected request ${method} ${req.url === "/v1/models" ? "/v1/models (wrong method)" : req.url ?? "(no url)"}`, 404);
+      rejectRequest(res, state, `unexpected request ${method} ${req.url ?? "(no url)"}`, 404);
       return;
     }
 
@@ -251,27 +232,6 @@ function rejectRequest(res, state, reason, status) {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: { message: reason, type: "fixture_rejected" } }));
   }
-}
-
-function serveMistralRoster(req, res, state, apiKey) {
-  // Deliberately scoped: the bearer value is compared against the dummy
-  // fixture key and never copied to state or logs.
-  const auth = req.headers.authorization ?? "";
-  if (auth !== `Bearer ${apiKey}`) {
-    state.unauthenticatedModelsRequests += 1;
-    rejectRequest(res, state, "unauthenticated /v1/models request", 401);
-    return;
-  }
-  if (state.rosterQueue.length === 0) {
-    // A fetch we did not queue for must fail loudly, not silently serve a
-    // stale roster that could make a case pass by luck.
-    rejectRequest(res, state, "fixture model roster exhausted", 500);
-    return;
-  }
-  const payload = state.rosterQueue.shift();
-  state.modelsRequests += 1;
-  res.writeHead(200, { "content-type": "application/json" });
-  res.end(JSON.stringify(payload));
 }
 
 function serveChatCompletion(res, state, body, { provider }) {

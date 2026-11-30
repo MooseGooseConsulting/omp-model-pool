@@ -27,7 +27,6 @@ import {
 import { findSessionFiles, readTranscript, runOmp } from "../live/omp-runner.mjs";
 import {
   FIXTURE_PROVIDER,
-  MISTRAL_FIXTURE_API_KEY,
   startLoopbackFixture,
   writeModelsYaml,
   writeScoutAgent,
@@ -36,7 +35,6 @@ import {
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 /** The pool extension lives in its own package; the integration suite stays at the root. */
 const POOL_PACKAGE = path.join(repoRoot, "packages", "model-pool");
-const MISTRAL_PACKAGE = path.join(repoRoot, "packages", "mistral-live");
 /** One OMP process may not outlive this; the loopback answers in milliseconds. */
 const PROCESS_TIMEOUT_MS = 20_000;
 
@@ -90,9 +88,9 @@ function detailOf(err) {
 
 const liveRoots = new Set();
 
-/** Per-root wiring: pool config, extra overlay YAML, provider env, and the proxy guard. */
-function caseOptions(poolConfig, { overlayExtra = [], providerEnv = {} } = {}) {
-  return { poolConfig, overlayExtra, providerEnv };
+/** Per-root wiring: pool config and extra overlay YAML. */
+function caseOptions(poolConfig, { overlayExtra = [] } = {}) {
+  return { poolConfig, overlayExtra };
 }
 
 async function inIsolatedRoot(label, options, caseFn) {
@@ -104,7 +102,7 @@ async function inIsolatedRoot(label, options, caseFn) {
       poolConfig: options.poolConfig,
       repoRoot: POOL_PACKAGE,
       label,
-      providerEnv: rootEnv(options.providerEnv),
+      providerEnv: rootEnv(),
       overlayExtra: options.overlayExtra,
     });
   } catch (err) {
@@ -134,12 +132,11 @@ async function inIsolatedRoot(label, options, caseFn) {
 }
 
 /** Every root routes ambient egress at the fixture; only the fixture is reachable. */
-function rootEnv(extra) {
+function rootEnv() {
   return {
     HTTP_PROXY: fixture === undefined ? "http://127.0.0.1:9" : fixture.url,
     HTTPS_PROXY: fixture === undefined ? "http://127.0.0.1:9" : fixture.url,
     NO_PROXY: "127.0.0.1",
-    ...extra,
   };
 }
 
@@ -172,7 +169,6 @@ async function spawnOmp(isolated, args, step) {
   if (res.code !== 0) {
     throw new StepFailure(`${step}: omp process completed`, `exit code ${res.code}`);
   }
-  return res;
 }
 
 /**
@@ -1043,116 +1039,6 @@ async function caseFailOpenAndStrict() {
 }
 
 // ---------------------------------------------------------------------------
-// Case 3 — mistral-live discovery through `omp models refresh mistral`.
-// ---------------------------------------------------------------------------
-
-const MISTRAL_EXT = path.join(MISTRAL_PACKAGE, "src", "mistral-live.ts");
-const MISTRAL_A = "mistral-e2e-chat-a";
-const MISTRAL_B = "mistral-e2e-chat-b";
-
-/**
- * The listing a `models refresh mistral --json` run prints, restricted to the
- * `mistral` provider. Strictly parsed from the command output — the suite
- * never inspects host cache files.
- */
-function mistralListing(stdout) {
-  if (typeof stdout !== "string") return undefined;
-  const trimmed = stdout.trim();
-  if (trimmed.length === 0) return undefined;
-  let doc;
-  try {
-    doc = JSON.parse(trimmed);
-  } catch {
-    return undefined;
-  }
-  if (doc === null || typeof doc !== "object" || !Array.isArray(doc.models)) return undefined;
-  return doc.models.filter((m) => m !== null && typeof m === "object" && m.provider === "mistral");
-}
-
-async function caseMistralRefresh() {
-  const chatRequestsBefore = fixture.stats().chatRequests;
-  const providerEnv = {
-    // Mirrors MISTRAL_FIXTURE_API_KEY in loopback.mjs by construction: one
-    // constant feeds the env and the roster route's bearer check.
-    MISTRAL_API_KEY: MISTRAL_FIXTURE_API_KEY,
-    OMP_MISTRAL_LIVE_BASE_URL: `${fixtureUrl()}/v1`,
-  };
-  await inIsolatedRoot("case-3 mistral refresh", caseOptions({}, { providerEnv }), async (isolated) => {
-    if (!existsSync(MISTRAL_EXT)) {
-      throw new StepFailure("case-3 mistral refresh: mistral-live extension present", `missing ${MISTRAL_EXT}`);
-    }
-    record("case 3: mistral-live extension present", "pass", path.relative(repoRoot, MISTRAL_EXT));
-
-    const args = ["models", "refresh", "mistral", "--json", "--no-extensions", "-e", MISTRAL_EXT, "--config", isolated.overlayFile];
-
-    // Refresh 1 — roster A. On success the discovery is authoritative: exactly
-    // A survives, with the fixture's context window. No embed row, and no
-    // bundled mistral-large-4 chat seed alongside it.
-    fixture.enqueueMistralRoster({
-      data: [
-        { id: MISTRAL_A, max_context_length: 64000, capabilities: { completion_chat: true } },
-        { id: "mistral-e2e-embed", capabilities: { completion_chat: false } },
-      ],
-    });
-    const res1 = await spawnOmp(isolated, args, "case 3 refresh 1");
-    const stats1 = fixture.stats();
-    const listing1 = mistralListing(res1.stdout);
-    const ids1 = (listing1 ?? []).map((m) => m.id);
-    expect(stats1.modelsRequests === 1 && stats1.unauthenticatedModelsRequests === 0, "case 3 refresh 1: one authenticated fetch", `${stats1.modelsRequests} authenticated, ${stats1.unauthenticatedModelsRequests} unauthenticated`);
-    expect(
-      ids1.length === 1 && ids1[0] === MISTRAL_A,
-      "case 3 refresh 1: catalog has exactly mistral-e2e-chat-a",
-      `ids: ${ids1.join(", ") || "(none)"}`,
-    );
-    const rowA = (listing1 ?? []).find((m) => m.id === MISTRAL_A);
-    expect(rowA?.contextWindow === 64000, "case 3 refresh 1: A contextWindow 64000", `context: ${String(rowA?.contextWindow)}`);
-    expect(!ids1.includes("mistral-e2e-embed"), "case 3 refresh 1: non-chat embed row dropped", ids1.join(", "));
-    expect(
-      !ids1.some((id) => typeof id === "string" && id.startsWith("mistral-large-4")),
-      "case 3 refresh 1: no bundled mistral-large-4 chat seed",
-      ids1.join(", "),
-    );
-
-    // Refresh 2 — roster B replaces A.
-    fixture.enqueueMistralRoster({ data: [{ id: MISTRAL_B, max_context_length: 64000, capabilities: { completion_chat: true } }] });
-    const res2 = await spawnOmp(isolated, args, "case 3 refresh 2");
-    const ids2 = (mistralListing(res2.stdout) ?? []).map((m) => m.id);
-    expect(ids2.includes(MISTRAL_B), "case 3 refresh 2: B present", ids2.join(", ") || "(none)");
-    expect(!ids2.includes(MISTRAL_A), "case 3 refresh 2: A replaced", ids2.join(", "));
-    expect(fixture.stats().modelsRequests === 2, "case 3 refresh 2: one more authenticated fetch", `${fixture.stats().modelsRequests} authenticated GET(s)`);
-
-    // Refresh 3 — malformed payload (`data: [null]`): one more authenticated
-    // fetch, a discovery failure warning, and B still served from the cached
-    // catalog. The host may resurface bundled rows on a stale refresh; that
-    // is deliberately not asserted.
-    fixture.enqueueMistralRoster({ data: [null] });
-    const res3 = await spawnOmp(isolated, args, "case 3 refresh 3");
-    expect(
-      fixture.stats().modelsRequests === 3,
-      "case 3 refresh 3: another authenticated fetch",
-      `${fixture.stats().modelsRequests} authenticated GET(s)`,
-    );
-    const warnLine = res3.stderr.split(/\r?\n/).find((l) => /discovery failed/i.test(l) && /mistral/i.test(l));
-    expect(
-      warnLine !== undefined && /mistral-live/i.test(res3.stderr),
-      "case 3 refresh 3: Mistral discovery failure warning",
-      warnLine?.trim().slice(0, 200) ?? "(no discovery failure warning on stderr)",
-    );
-    const ids3 = (mistralListing(res3.stdout) ?? []).map((m) => m.id);
-    expect(ids3.includes(MISTRAL_B), "case 3 refresh 3: B still present from cache", ids3.join(", ") || "(none)");
-    expect(fixture.stats().unauthenticatedModelsRequests === 0, "case 3: fixture bearer accepted on every fetch", `${fixture.stats().unauthenticatedModelsRequests} unauthenticated roster fetches`);
-
-    // Discovery submits no inference: every chat request the fixture served
-    // belongs to the earlier cases.
-    expect(
-      fixture.stats().chatRequests === chatRequestsBefore,
-      "case 3: no chat request hit the fixture",
-      `${fixture.stats().chatRequests - chatRequestsBefore} chat requests during case 3`,
-    );
-  });
-}
-
-// ---------------------------------------------------------------------------
 // Binary availability: the one legitimate skip, and only off-CI.
 // ---------------------------------------------------------------------------
 
@@ -1176,10 +1062,6 @@ async function probeOmpBinary() {
 // ---------------------------------------------------------------------------
 
 let fixture;
-
-function fixtureUrl() {
-  return fixture === undefined ? "http://127.0.0.1:9" : fixture.url;
-}
 
 async function main() {
   console.log(`e2e: deterministic real-OMP loopback suite (repo ${path.basename(repoRoot)})`);
@@ -1210,10 +1092,8 @@ async function main() {
     await caseFailoverChain();
     await caseBoundedChain();
     await caseFailOpenAndStrict();
-    await caseMistralRefresh();
 
     const stats = fixture.stats();
-    expect(stats.unauthenticatedModelsRequests === 0, "fixture: no unauthenticated roster fetch", `${stats.unauthenticatedModelsRequests}`);
     expect(!stats.overrun, "fixture: request cap never exceeded", `${stats.chatRequests} chat requests served`);
   } catch (err) {
     if (err instanceof StepFailure) {

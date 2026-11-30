@@ -2,7 +2,7 @@
 //
 // Contract, in order of importance:
 //   * credentials come only from the invoking environment's explicit vars
-//     (KILO_API_KEY, OPENROUTER_API_KEY, MISTRAL_API_KEY); they are never
+//     (KILO_API_KEY, OPENROUTER_API_KEY); they are never
 //     printed, never placed in the sandbox child environment, and never
 //     written to disk;
 //   * a route is serviced only when the provider's live catalog proves it
@@ -59,7 +59,7 @@ export function envProviderKey(env, kind) {
 }
 
 /**
- * Resolve the suite's credential for `kind` ("kilo" | "openrouter" | "mistral").
+ * Resolve the suite's credential for `kind` ("kilo" | "openrouter").
  *
  * The invoking environment's explicit var (`KILO_API_KEY` …) is the only
  * source. A missing or empty var yields `undefined`, which every consumer

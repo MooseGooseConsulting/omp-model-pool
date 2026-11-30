@@ -51,7 +51,6 @@ function plantMarkers(markers) {
 const OWNER_MARKERS = {
   KILO_API_KEY: "ambient-kilo-key",
   OPENROUTER_API_KEY: "ambient-openrouter-key",
-  MISTRAL_API_KEY: "ambient-mistral-key",
   OMP_PROFILE: "owner-profile",
   PI_PROFILE: "owner-profile",
   PI_CONFIG_DIR: "owner-config-root",
@@ -131,7 +130,6 @@ test("isolation never forwards marker owner variables and keeps sandbox paths pl
     // Credentials: the ambient markers are absent; only the explicit dummy
     // from providerEnv is present.
     assert.equal(env.OPENROUTER_API_KEY, undefined);
-    assert.equal(env.MISTRAL_API_KEY, undefined);
     assert.equal(env.KILO_API_KEY, "dummy-per-case-kilo-key");
 
     // Profile and proxy markers: absent outright.

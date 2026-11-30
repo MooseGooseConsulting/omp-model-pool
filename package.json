@@ -2,7 +2,7 @@
   "name": "omp-extensions",
   "version": "0.1.0",
   "private": true,
-  "description": "Two independent oh-my-pi extensions: per-role model rotation and live Mistral discovery.",
+  "description": "oh-my-pi extension workspace: per-role model rotation.",
   "type": "module",
   "workspaces": [
     "packages/*"
