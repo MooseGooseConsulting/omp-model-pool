@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isOmpCompatible } from "../dist/candidates.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createCandidateSource, isOmpCompatible } from "../dist/candidates.js";
 
 function skill(frontmatter) {
   return `---\nname: example\n${frontmatter}\n---\n# Instructions\n`;
@@ -32,4 +35,89 @@ test("ignores compatibility-like keys outside top-level frontmatter", () => {
 test("reads multiline compatibility without consuming the next field", () => {
   assert.equal(isOmpCompatible(skill("compatibility: >-\n  Cowork desktop only\ndescription: A skill about OMP")), false);
   assert.equal(isOmpCompatible(skill("compatibility: |\n  Claude Code\n\n  and OMP")), true);
+});
+
+function discoveryFixture(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "skill-selector-"));
+  const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
+  const previousHome = process.env[homeVariable];
+  process.env[homeVariable] = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env[homeVariable];
+    else process.env[homeVariable] = previousHome;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  const project = path.join(home, "project");
+  const cwd = path.join(project, "nested");
+  fs.mkdirSync(cwd, { recursive: true });
+  const description = "Example instructions";
+  const source = createCandidateSource({
+    pi: {
+      getActiveSkills: () => [{ name: "active", description, filePath: path.join(home, "active", "SKILL.md") }],
+      loadSkillsFromDir: ({ dir }) => ({
+        skills: fs.readdirSync(dir).flatMap(name => {
+          const filePath = path.join(dir, name, "SKILL.md");
+          return fs.existsSync(filePath) ? [{ name, description, filePath }] : [];
+        }),
+      }),
+    },
+  });
+  return { home, project, cwd, source, claude: path.join(home, ".claude", "skills") };
+}
+
+function writeSkill(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "SKILL.md"), skill("description: Example instructions"));
+}
+
+test("keeps active skills and readable folders, then retries incomplete external scans", async t => {
+  const { project, cwd, source, claude } = discoveryFixture(t);
+  const blockedProject = path.join(cwd, ".agents", "skills");
+  const blockedClaude = path.join(claude, "blocked");
+  writeSkill(path.join(blockedProject, "nested-project"));
+  writeSkill(path.join(project, ".agents", "skills", "outer-project"));
+  writeSkill(path.join(blockedClaude, "blocked-claude"));
+  writeSkill(path.join(claude, "readable", "readable-claude"));
+
+  const readdir = fs.promises.readdir;
+  let blocked = true;
+  t.mock.method(fs.promises, "readdir", async (dir, options) => {
+    if (blocked && (dir === blockedProject || dir === blockedClaude)) {
+      throw Object.assign(new Error(`Permission denied: ${dir}`), { code: "EACCES" });
+    }
+    return readdir(dir, options);
+  });
+
+  const partial = await source.list(cwd);
+  assert.deepEqual([...partial.keys()].sort(), ["active", "outer-project", "readable-claude"]);
+  assert.equal(partial.get("active").ref, "skill://active");
+
+  blocked = false;
+  const complete = await source.list(cwd);
+  assert.deepEqual([...complete.keys()].sort(), [
+    "active", "blocked-claude", "nested-project", "outer-project", "readable-claude",
+  ]);
+});
+
+test("descends into a linked Claude group containing only a linked skill", async t => {
+  const { home, cwd, source, claude } = discoveryFixture(t);
+  const group = path.join(home, "group");
+  const target = path.join(home, "skill-target");
+  const linkedGroup = path.join(claude, "linked-group");
+  const linkType = process.platform === "win32" ? "junction" : "dir";
+  writeSkill(target);
+  fs.mkdirSync(group);
+  fs.mkdirSync(claude, { recursive: true });
+  try {
+    fs.symlinkSync(target, path.join(group, "linked-skill"), linkType);
+    fs.symlinkSync(group, linkedGroup, linkType);
+  } catch (error) {
+    if (process.platform !== "win32" || !["EPERM", "EACCES"].includes(error.code)) throw error;
+    t.skip("Creating directory links requires privileges on this Windows host");
+    return;
+  }
+
+  const candidates = await source.list(cwd);
+  assert.equal(candidates.get("linked-skill")?.filePath, path.join(linkedGroup, "linked-skill", "SKILL.md"));
 });

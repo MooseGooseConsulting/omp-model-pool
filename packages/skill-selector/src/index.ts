@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createCandidateSource, type Candidate } from "./candidates.js";
-import { record, type CustomMessage, type ExtensionAPI, type ExtensionContext } from "./host.js";
+import { record, type CustomMessage, type ExtensionAPI, type ExtensionContext, type JudgeRequest } from "./host.js";
 import { askJudge, buildRequest, hintMessage, invokedSkill, pick } from "./judge.js";
 import { createLog } from "./log.js";
 import { lostSkills, scanTranscript, skillBody, skillFiles } from "./transcript.js";
@@ -76,22 +76,28 @@ export default function (pi: ExtensionAPI): void {
         log(ctx, sessionId, "skip", { reason: "no-candidates", ...promptInfo });
         return;
       }
-      const key = JSON.stringify([prompt, remaining.map(skill => skill.name).sort()]);
+      const request = buildRequest(prompt, remaining);
+      const key = createHash("sha256").update(JSON.stringify(request.state)).digest("hex");
       if (memo?.sessionId === sessionId && memo.key === key) {
         const hint = await memo.promise;
         timeLeft();
         return hint;
       }
-      ownPromise = judgeHint(remaining);
+      ownPromise = judgeHint(remaining, request).catch(error => {
+        evictOwnAttempt();
+        throw error;
+      });
       memo = { sessionId, key, promise: ownPromise };
       return ownPromise;
     }
-    async function judgeHint(remaining: Candidate[]) {
+    function evictOwnAttempt() {
+      if (ownPromise && memo?.promise === ownPromise) memo = undefined;
+    }
+    async function judgeHint(remaining: Candidate[], request: JudgeRequest) {
       for (const skill of remaining) {
         const root = path.dirname(path.dirname(skill.filePath));
         folders[root] = (folders[root] ?? 0) + 1;
       }
-      const request = buildRequest(prompt, remaining);
       const timeoutMs = Math.floor(timeLeft());
       if (timeoutMs < 1) throw deadlineExceeded;
       const result = await askJudge(pi, ctx, request, timeoutMs);
@@ -114,7 +120,7 @@ export default function (pi: ExtensionAPI): void {
       });
       return await Promise.race([timeout, select()]);
     } catch (error) {
-      if (ownPromise && memo?.promise === ownPromise) memo = undefined;
+      evictOwnAttempt();
       // Provider errors may echo request text, so the message is logged only when debugging is asked for.
       const timedOut = error === deadlineExceeded || performance.now() >= deadline || record(error)?.name === "TimeoutError";
       const name = record(error)?.name;

@@ -57,58 +57,92 @@ async function addScannedCandidates(target: Map<string, Candidate>, skills: read
   }
 }
 
-async function readDirectory(dir: string): Promise<fs.Dirent[]> {
+async function readIfPresent<T>(read: () => Promise<T>): Promise<T | undefined> {
   try {
-    return await fs.promises.readdir(dir, { withFileTypes: true });
+    return await read();
   } catch (error) {
     const code = record(error)?.code;
-    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
     throw error;
   }
 }
 
-async function scanAncestorSkills(pi: ExtensionAPI, cwd: string) {
-  const found = new Map<string, Candidate>();
+class ExternalScan {
+  readonly candidates = new Map<string, Candidate>();
+  failed = false;
+
+  async attempt<T>(read: () => Promise<T>): Promise<T | undefined> {
+    try {
+      return await read();
+    } catch {
+      this.failed = true;
+      return undefined;
+    }
+  }
+
+  readDirectory(dir: string) {
+    return this.attempt(() => readIfPresent(() => fs.promises.readdir(dir, { withFileTypes: true })));
+  }
+
+  loadSkills(pi: ExtensionAPI, dir: string, source: "agents:project" | "claude:user") {
+    return this.attempt(async () => {
+      const { skills } = await pi.pi.loadSkillsFromDir({ dir, source });
+      await addScannedCandidates(this.candidates, skills);
+    });
+  }
+}
+
+async function scanAncestorSkills(pi: ExtensionAPI, cwd: string, scan: ExternalScan) {
   const home = path.resolve(os.homedir());
   for (let ancestor = cwd; ; ancestor = path.dirname(ancestor)) {
     if (path.relative(ancestor, home) === "") break;
     const dir = path.join(ancestor, ".agents", "skills");
-    const entries = await readDirectory(dir);
-    if (entries.some(entry => !entry.name.startsWith(".") && (entry.isDirectory() || entry.isSymbolicLink()))) {
-      const { skills } = await pi.pi.loadSkillsFromDir({ dir, source: "agents:project" });
-      await addScannedCandidates(found, skills);
+    const entries = await scan.readDirectory(dir);
+    if (entries?.some(entry => !entry.name.startsWith(".") && (entry.isDirectory() || entry.isSymbolicLink()))) {
+      await scan.loadSkills(pi, dir, "agents:project");
     }
     if (path.dirname(ancestor) === ancestor) break;
   }
-  return found;
 }
 
-async function scanClaudeSkills(pi: ExtensionAPI) {
-  const found = new Map<string, Candidate>();
+async function scanClaudeSkills(pi: ExtensionAPI, scan: ExternalScan) {
   async function visit(dir: string, depth: number) {
     if (fs.existsSync(path.join(dir, "SKILL.md"))) return;
-    const entries = await readDirectory(dir);
+    const entries = await scan.readDirectory(dir);
+    if (!entries) return;
     let isRoot = false;
     const subdirs: string[] = [];
     for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      if (entry.name.startsWith(".") || (!entry.isDirectory() && !entry.isSymbolicLink())) continue;
       const child = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        const stats = await scan.attempt(() => readIfPresent(() => fs.promises.stat(child)));
+        if (!stats?.isDirectory()) continue;
+      }
       if (fs.existsSync(path.join(child, "SKILL.md"))) isRoot = true;
       else if (depth < 2) subdirs.push(child);
     }
-    if (isRoot) {
-      const { skills } = await pi.pi.loadSkillsFromDir({ dir, source: "claude:user" });
-      await addScannedCandidates(found, skills);
-    }
+    if (isRoot) await scan.loadSkills(pi, dir, "claude:user");
     for (const child of subdirs) await visit(child, depth + 1);
   }
   await visit(path.join(os.homedir(), ".claude", "skills"), 0);
-  return found;
 }
 
 interface ScanCache {
   until: number;
   promise: Promise<Map<string, Candidate>>;
+}
+
+function startScan(now: number, discover: (scan: ExternalScan) => Promise<void>): ScanCache {
+  const scan = new ExternalScan();
+  const cached: ScanCache = {
+    until: now + CACHE_TTL_MS,
+    promise: discover(scan).then(() => {
+      if (scan.failed) cached.until = 0;
+      return scan.candidates;
+    }),
+  };
+  return cached;
 }
 
 export function createCandidateSource(pi: ExtensionAPI): { list(cwd: string): Promise<Map<string, Candidate>> } {
@@ -123,11 +157,11 @@ export function createCandidateSource(pi: ExtensionAPI): { list(cwd: string): Pr
         for (const [key, cached] of ancestorCache) {
           if (cached.until <= now) ancestorCache.delete(key);
         }
-        ancestors = { until: now + CACHE_TTL_MS, promise: scanAncestorSkills(pi, root) };
+        ancestors = startScan(now, scan => scanAncestorSkills(pi, root, scan));
         ancestorCache.set(root, ancestors);
       }
       if (!claudeCache || claudeCache.until <= now) {
-        claudeCache = { until: now + CACHE_TTL_MS, promise: scanClaudeSkills(pi) };
+        claudeCache = startScan(now, scan => scanClaudeSkills(pi, scan));
       }
       const scanned = await Promise.all([ancestors.promise, claudeCache.promise]);
       const active = pi.pi.getActiveSkills();
