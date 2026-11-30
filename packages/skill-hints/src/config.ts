@@ -80,6 +80,11 @@ export function createConfigReader(agentDir: string): { path: string; read(): Ex
   };
 }
 
+export function isExcluded(config: ExclusionConfig, name: string): boolean {
+  const lower = name.toLowerCase();
+  return config.matchers.some(matches => matches(lower));
+}
+
 export function splitCandidates<T extends { name: string }>(
   catalog: ReadonlyMap<string, T>,
   config: ExclusionConfig,

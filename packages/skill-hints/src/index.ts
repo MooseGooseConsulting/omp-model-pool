@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createCandidateSource, type Candidate } from "./candidates.js";
-import { buildConfigNotice, createConfigReader, splitCandidates, type ConfigNotice } from "./config.js";
+import { buildConfigNotice, createConfigReader, isExcluded, splitCandidates, type ConfigNotice } from "./config.js";
 import { record, type CustomMessage, type ExtensionAPI, type ExtensionContext, type JudgeRequest } from "./host.js";
 import { askJudge, buildRequest, hintMessage, invokedSkill, pick } from "./judge.js";
 import { createLog } from "./log.js";
@@ -164,7 +164,10 @@ export default function (pi: ExtensionAPI): void {
     const catalog = await candidates.list(ctx.cwd);
     const scan = scanTranscript(ctx.sessionManager.getBranch(), catalog, ctx.cwd);
     const entry = event.compactionEntry;
-    const { gone, stillInContext, unreadHints } = lostSkills(scan, entry.firstKeptEntryId, entry.id);
+    const { gone, stillInContext, unreadHints: unreadAll } = lostSkills(scan, entry.firstKeptEntryId, entry.id);
+    // A skill excluded after it was suggested must not be suggested again; one already read still gets its reminder.
+    const settings = config.read();
+    const unreadHints = unreadAll.filter(name => !isExcluded(settings, name));
     if (!gone.length && !unreadHints.length) return;
     function describe(name: string, state: "read" | "suggested") {
       return { name, ref: catalog.get(name)?.ref ?? `skill://${name}`, state };
