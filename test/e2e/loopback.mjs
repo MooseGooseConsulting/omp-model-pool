@@ -6,9 +6,9 @@
 //     with its branch chosen from the request's own shape (see below).
 //
 // Invariants this module keeps:
-//   * Requests are reduced to routing facts
-//     (`path`, `model`, `reasoningEffort`, `tools`, `hasToolMessage`) plus the
-//     response outcome (`outcome`, `status`) — never bodies or headers.
+//   * Captures contain routing facts and response outcomes, plus User-Agent and
+//     Authorization metadata. Authorization captures contain only a fixed
+//     scheme label and the header length, never the supplied scheme or token.
 //   * Proxy-shaped traffic (absolute-form request line, CONNECT) is destroyed
 //     without a response and without dialing out, so a mis-routed ambient
 //     catalog probe from the sandbox cannot open an outbound connection.
@@ -214,7 +214,7 @@ async function serveRequest(req, res, state, { provider, maxCapturedRequests }) 
       return;
     }
 
-    serveChatCompletion(res, state, body, { provider });
+    serveChatCompletion(res, state, body, { provider, req });
   } catch {
     // Never leak raw request errors to the suite log; the recorded rejection
     // reason (static text, no bodies) is the audit trail.
@@ -234,7 +234,7 @@ function rejectRequest(res, state, reason, status) {
   }
 }
 
-function serveChatCompletion(res, state, body, { provider }) {
+function serveChatCompletion(res, state, body, { provider, req }) {
   const model = toFixtureModel(body.model, provider);
   if (model === undefined) {
     rejectRequest(res, state, `fixture received a request for an unknown model (${typeof body.model === "string" ? body.model : "non-string"})`, 400);
@@ -259,6 +259,8 @@ function serveChatCompletion(res, state, body, { provider }) {
     tools,
     hasToolMessage,
     outcome: forced ? "error" : "ok",
+    userAgent: req.headers["user-agent"],
+    authorization: redactAuthorization(req.headers.authorization),
     status: forced ? armed.status : 200,
     // Wall-clock arrival: diagnostics only; assertions stay on shapes.
     at: Date.now(),
@@ -281,6 +283,14 @@ function serveChatCompletion(res, state, body, { provider }) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
   res.write(lines.join(""));
   res.end("data: [DONE]\n\n");
+}
+
+function redactAuthorization(header) {
+  if (typeof header !== "string") return undefined;
+  // This fixture sends Bearer credentials. Never copy a wire-supplied prefix
+  // into captures: even text before a space can be a malformed credential.
+  const scheme = /^Bearer +[A-Za-z0-9._~+/-]+=*$/i.test(header) ? "Bearer" : "<redacted>";
+  return `${scheme}:len${header.length}`;
 }
 
 /**
