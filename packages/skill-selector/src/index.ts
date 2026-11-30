@@ -42,8 +42,8 @@ export default function (pi: ExtensionAPI): void {
       log(ctx, sessionId, "skip", { reason: "skill-invocation", name, ...promptInfo });
       return;
     }
-    // One word names no task; two can ("Merge PDFs").
-    if (!/\S\s+\S/.test(prompt)) {
+    // Skip short acknowledgements without treating longer unspaced requests as acknowledgements.
+    if (prompt.length <= 16 && !/\s/.test(prompt)) {
       log(ctx, sessionId, "skip", { reason: "short", ...promptInfo });
       return;
     }
@@ -60,7 +60,7 @@ export default function (pi: ExtensionAPI): void {
     async function select() {
       const catalog = await candidates.list(ctx.cwd);
       timeLeft();
-      const { touches, contextStart } = scanTranscript(ctx.sessionManager.getBranch(), catalog);
+      const { touches, contextStart } = scanTranscript(ctx.sessionManager.getBranch(), catalog, ctx.cwd);
       const visible = new Set<string>();
       for (const touch of touches) {
         if (touch.index >= contextStart) visible.add(touch.name);
@@ -137,7 +137,7 @@ export default function (pi: ExtensionAPI): void {
 
   pi.on("session_compact", async (event, ctx) => {
     const catalog = await candidates.list(ctx.cwd);
-    const scan = scanTranscript(ctx.sessionManager.getBranch(), catalog);
+    const scan = scanTranscript(ctx.sessionManager.getBranch(), catalog, ctx.cwd);
     const entry = event.compactionEntry;
     const { gone, stillInContext, unreadHints } = lostSkills(scan, entry.firstKeptEntryId, entry.id);
     if (!gone.length && !unreadHints.length) return;
@@ -171,7 +171,7 @@ export default function (pi: ExtensionAPI): void {
     if (isAdvisor(ctx.agent) || event.toolName !== "read" || event.isError === true) return;
     const ref = record(event.input)?.path;
     if (typeof ref !== "string" || (!ref.startsWith("skill://") && !ref.toLowerCase().includes("skill.md"))) return;
-    const name = skillBody(ref, skillFiles(await candidates.list(ctx.cwd)));
+    const name = skillBody(ref, skillFiles(await candidates.list(ctx.cwd), ctx.cwd), ctx.cwd);
     if (name) log(ctx, ctx.sessionManager.getSessionId(), "load", { name, ref });
   });
 }

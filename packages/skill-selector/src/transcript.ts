@@ -12,26 +12,28 @@ interface TranscriptScan {
   contextStart: number;
 }
 
-function normalizedPath(value: string, platform: NodeJS.Platform) {
+function normalizedPath(value: string, cwd: string, platform: NodeJS.Platform) {
   const expanded = /^~[\\/]/.test(value) ? path.join(os.homedir(), value.slice(2)) : value;
-  const resolved = /^[a-z]:[\\/]/i.test(expanded) ? path.win32.normalize(expanded) : path.resolve(expanded);
+  const resolved = /^[a-z]:[\\/]/i.test(expanded)
+    ? path.win32.normalize(expanded)
+    : path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(cwd, expanded);
   const normalized = resolved.replaceAll("\\", "/");
   return platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
-export function skillBody(value: unknown, files: ReadonlyMap<string, string>, platform: NodeJS.Platform = process.platform): string | undefined {
+export function skillBody(value: unknown, files: ReadonlyMap<string, string>, cwd: string, platform: NodeJS.Platform = process.platform): string | undefined {
   if (typeof value !== "string") return;
   const body = value.replace(/(?::(?:raw|-?\d+(?:[-+]\d*)?(?:,-?\d+(?:[-+]\d*)?)*))+$/, "");
   if (body.startsWith("skill://")) return /^skill:\/\/([^/\\:]+)(?:\/SKILL\.md)?$/.exec(body)?.[1];
-  return files.get(normalizedPath(body, platform));
+  return files.get(normalizedPath(body, cwd, platform));
 }
 
-export function skillFiles(catalog: ReadonlyMap<string, Candidate>, platform: NodeJS.Platform = process.platform): Map<string, string> {
-  return new Map(Array.from(catalog.values(), skill => [normalizedPath(skill.filePath, platform), skill.name] as const));
+export function skillFiles(catalog: ReadonlyMap<string, Candidate>, cwd: string, platform: NodeJS.Platform = process.platform): Map<string, string> {
+  return new Map(Array.from(catalog.values(), skill => [normalizedPath(skill.filePath, cwd, platform), skill.name] as const));
 }
 
-export function scanTranscript(entries: readonly SessionEntry[], catalog: ReadonlyMap<string, Candidate>, platform: NodeJS.Platform = process.platform): TranscriptScan {
-  const files = skillFiles(catalog, platform);
+export function scanTranscript(entries: readonly SessionEntry[], catalog: ReadonlyMap<string, Candidate>, cwd: string, platform: NodeJS.Platform = process.platform): TranscriptScan {
+  const files = skillFiles(catalog, cwd, platform);
   const indices = new Map<string, number>();
   const pending = new Map<string, string>();
   const touches: Touch[] = [];
@@ -67,7 +69,7 @@ export function scanTranscript(entries: readonly SessionEntry[], catalog: Readon
         for (const item of message.content) {
           const call = record(item);
           if (call?.type !== "toolCall" || call.name !== "read" || typeof call.id !== "string") continue;
-          const name = skillBody(record(call.arguments)?.path, files, platform);
+          const name = skillBody(record(call.arguments)?.path, files, cwd, platform);
           if (name) pending.set(call.id, name);
         }
       } else if (message.role === "toolResult" && "toolCallId" in message) {
