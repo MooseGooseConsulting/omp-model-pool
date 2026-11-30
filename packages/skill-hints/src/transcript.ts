@@ -8,6 +8,7 @@ interface TranscriptScan {
   touches: Touch[];
   indices: Map<string, number>;
   priorStarts: Map<string, number>;
+  refs: Map<string, string>;
   resetStart: number;
   contextStart: number;
 }
@@ -21,9 +22,11 @@ function normalizedPath(value: string, cwd: string, platform: NodeJS.Platform) {
   return platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
+const SELECTOR = /(?::(?:raw|-?\d+(?:[-+]\d*)?(?:,-?\d+(?:[-+]\d*)?)*))+$/;
+
 export function skillBody(value: unknown, files: ReadonlyMap<string, string>, cwd: string, platform: NodeJS.Platform = process.platform): string | undefined {
   if (typeof value !== "string") return;
-  const body = value.replace(/(?::(?:raw|-?\d+(?:[-+]\d*)?(?:,-?\d+(?:[-+]\d*)?)*))+$/, "");
+  const body = value.replace(SELECTOR, "");
   if (body.startsWith("skill://")) return /^skill:\/\/([^/\\:]+)(?:\/SKILL\.md)?$/.exec(body)?.[1];
   return files.get(normalizedPath(body, cwd, platform));
 }
@@ -38,6 +41,7 @@ export function scanTranscript(entries: readonly SessionEntry[], catalog: Readon
   const pending = new Map<string, string>();
   const touches: Touch[] = [];
   const priorStarts = new Map<string, number>();
+  const refs = new Map<string, string>();
   let resetStart = 0;
   let contextStart = 0;
   for (const [index, entry] of entries.entries()) {
@@ -61,6 +65,13 @@ export function scanTranscript(entries: readonly SessionEntry[], catalog: Readon
           if (typeof item?.name !== "string") continue;
           const kind = entry.customType === "skill-hint" ? "hint" : item.state === "suggested" ? "suggested-note" : "read-note";
           touches.push({ kind, name: item.name, index });
+          if (typeof item.ref !== "string") continue;
+          refs.set(item.name, item.ref);
+          // A skill missing from a later scan is still recognised by the path it was suggested with.
+          if (!item.ref.startsWith("skill://")) {
+            const file = normalizedPath(item.ref.replace(SELECTOR, ""), cwd, platform);
+            if (!files.has(file)) files.set(file, item.name);
+          }
         }
       }
     } else if (entry.type === "message" && "message" in entry) {
@@ -81,7 +92,7 @@ export function scanTranscript(entries: readonly SessionEntry[], catalog: Readon
       }
     }
   }
-  return { touches, indices, priorStarts, resetStart, contextStart };
+  return { touches, indices, priorStarts, refs, resetStart, contextStart };
 }
 
 export function lostSkills(scan: TranscriptScan, boundaryEntryId: string, compactionEntryId: string): {

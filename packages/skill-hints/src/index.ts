@@ -65,8 +65,8 @@ export default function (pi: ExtensionAPI): void {
       log(ctx, sessionId, "skip", { reason: "skill-invocation", name, ...promptInfo });
       return;
     }
-    // Skip short acknowledgements without treating longer unspaced requests as acknowledgements.
-    if (prompt.length <= 16 && !/\s/.test(prompt)) {
+    // Skip short acknowledgements ("ok", "thanks"); a short prompt in a script written without spaces is a real request.
+    if (/^[\x21-\x7e]{1,16}$/.test(prompt)) {
       log(ctx, sessionId, "skip", { reason: "short", ...promptInfo });
       return;
     }
@@ -102,7 +102,7 @@ export default function (pi: ExtensionAPI): void {
         return;
       }
       const request = buildRequest(prompt, remaining);
-      const key = createHash("sha256").update(JSON.stringify(request.state)).digest("hex");
+      const key = createHash("sha256").update(JSON.stringify([request.state, remaining.map(skill => skill.ref)])).digest("hex");
       if (memo?.sessionId === sessionId && memo.key === key) {
         const hint = await memo.promise;
         timeLeft();
@@ -170,7 +170,7 @@ export default function (pi: ExtensionAPI): void {
     const unreadHints = unreadAll.filter(name => !isExcluded(settings, name));
     if (!gone.length && !unreadHints.length) return;
     function describe(name: string, state: "read" | "suggested") {
-      return { name, ref: catalog.get(name)?.ref ?? `skill://${name}`, state };
+      return { name, ref: catalog.get(name)?.ref ?? scan.refs.get(name) ?? `skill://${name}`, state };
     }
     const read = gone.map(name => describe(name, "read"));
     const suggested = unreadHints.map(name => describe(name, "suggested"));

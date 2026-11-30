@@ -50,6 +50,14 @@ test("relative skill reads resolve from the agent's working directory", () => {
   assert.deepEqual(scanTranscript(entries, localCatalog, cwd).touches, []);
 });
 
+test("a read of a suggested path counts when the skill is missing from a later scan", () => {
+  const ref = "C:\\Skills\\Gone\\SKILL.md:raw";
+  const hint = { type: "custom_message", id: "hint", customType: "skill-hint", details: { skills: [{ name: "gone", ref }] } };
+  const scan = scanTranscript([hint, readCall("gone", ref), readResult("gone")], new Map(), cwd, "win32");
+  assert.deepEqual(scan.touches, [{ kind: "hint", name: "gone", index: 0 }, { kind: "load", name: "gone", index: 2 }]);
+  assert.equal(scan.refs.get("gone"), ref);
+});
+
 test("skill paths only fold case on Windows", () => {
   const upper = "/Skills/PDF/SKILL.md";
   const lower = "/Skills/pdf/SKILL.md";
