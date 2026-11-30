@@ -347,7 +347,7 @@ test("local rejections never touch the upstream fetch", async () => {
 
       const unknownProvider = await postJson({
         port: gateway.port,
-        urlPath: "/mistral/v1/chat/completions",
+        urlPath: "/gpt/v1/chat/completions",
         bearer: gateway.bearer,
         body: CHAT_BODY,
       });

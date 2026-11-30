@@ -1,5 +1,5 @@
 // Optional internet smoke suite: prove the pool extension rotates real OMP
-// runs across *verified free* routes and that Mistral live discovery works —
+// runs across *verified free* routes —
 // strictly free, strictly optional, and never spending a paid token.
 //
 // Not part of `npm test` (that globs *.test.mjs). Run via `npm run test:live`.
@@ -22,11 +22,11 @@
 //
 // Anything unproven is reported as skipped with the reason, never as a pass.
 // Secrets, headers, env values, and raw request errors are never printed.
-// Credentials resolve inside this process only — KILO_API_KEY,
-// OPENROUTER_API_KEY, and MISTRAL_API_KEY from the invoking environment — and
-// never reach the sandbox child.
+// Credentials resolve inside this process only — KILO_API_KEY and
+// OPENROUTER_API_KEY from the invoking environment — and never reach the
+// sandbox child.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { pathToFileURL, fileURLToPath } from "node:url";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 import {
@@ -56,7 +56,7 @@ const POOL_PACKAGE = path.join(repoRoot, "packages", "model-pool");
 const PROMPT = "Reply with exactly: OK";
 const OMP_RUN_TIMEOUT_MS = 240_000;
 /** Credential env overrides that may exist in the invoking environment, never in the sandbox. */
-const SECRET_ENV_KEYS = ["KILO_API_KEY", "OPENROUTER_API_KEY", "MISTRAL_API_KEY"];
+const SECRET_ENV_KEYS = ["KILO_API_KEY", "OPENROUTER_API_KEY"];
 
 const results = [];
 let failures = 0;
@@ -113,89 +113,6 @@ function summarize() {
   const skips = results.filter((r) => r.status === "skip").length;
   const passes = results.filter((r) => r.status === "pass").length;
   console.log(`\nsummary: ${passes} passed, ${skips} skipped, ${failures} failed`);
-}
-
-/**
- * Independent, route-independent Mistral live check.
- *
- * Calls the built `fetchMistralLiveModels` from dist/mistral-live.js against
- * the default official URL with a redirect-rejecting fetch wrapper — the only
- * network traffic is `GET https://api.mistral.ai/v1/models`. No chat call, no
- * price gate, and no ambient URL/disable override is applied.
- *
- * Expected network/auth/rate/transient errors are skips with a categorized
- * reason; a malformed success payload or an empty chat roster is a failure.
- */
-async function checkMistralLive() {
-  // The invoking environment's MISTRAL_API_KEY is the only source; the key
-  // never leaves this process except in the outbound bearer header.
-  const key = (await resolveProviderCredential("mistral")) ?? "";
-  if (key.length === 0) {
-    record("mistral live discovery", "skip", "no credential for mistral");
-    return;
-  }
-  const distFile = path.join(repoRoot, "packages", "mistral-live", "dist", "mistral-live.js");
-  let fetchMistralLiveModels;
-  try {
-    ({ fetchMistralLiveModels } = await import(pathToFileURL(distFile).href));
-  } catch {
-    record("mistral live discovery", "fail", "dist/mistral-live.js is missing; run npm run build first");
-    return;
-  }
-  if (typeof fetchMistralLiveModels !== "function") {
-    record("mistral live discovery", "fail", "dist/mistral-live.js does not export fetchMistralLiveModels");
-    return;
-  }
-
-  // Redirect-rejecting wrapper: a "successful" redirect would be exactly the
-  // credential-leak shape this suite exists to exclude.
-  const redirectRejectingFetch = (input, init = {}) =>
-    globalThis.fetch(input, { ...init, redirect: "error" });
-
-  try {
-    const models = await fetchMistralLiveModels(key, { fetch: redirectRejectingFetch });
-    if (!Array.isArray(models) || models.length === 0) {
-      record("mistral live discovery", "fail", "the live payload parsed to an empty chat roster");
-      return;
-    }
-    const bad = models.filter(
-      (m) => !(Number.isFinite(m?.contextWindow) && m.contextWindow > 0) || !(Number.isFinite(m?.maxTokens) && m.maxTokens > 0),
-    );
-    if (bad.length > 0) {
-      record("mistral live discovery", "fail", `${bad.length} of ${models.length} rows carry non-positive limits`);
-      return;
-    }
-    record("mistral live discovery", "pass", `${models.length} chat models with positive limits`);
-  } catch (err) {
-    const category = categorizeMistralError(err);
-    if (category === undefined) {
-      record("mistral live discovery", "fail", "the live request failed in an uncharacterizable way");
-      return;
-    }
-    record("mistral live discovery", "skip", category);
-  }
-}
-
-/** Categories for expected Mistral failures; undefined means "not expected", which fails. */
-function categorizeMistralError(err) {
-  const message = err instanceof Error ? err.message : String(err);
-  const status = /HTTP (\d{3})/.exec(message)?.[1];
-  if (status === "401" || status === "403") return `mistral rejected the credentials (HTTP ${status})`;
-  if (status === "429") return "mistral rate limited the request (HTTP 429)";
-  if (status !== undefined) return `mistral answered HTTP ${status} (transient or server-side)`;
-  const code =
-    err instanceof Error && err.cause !== null && typeof err.cause === "object" && typeof err.cause.code === "string"
-      ? err.cause.code
-      : err instanceof Error && typeof err.code === "string"
-        ? err.code
-        : "";
-  if (err instanceof Error && err.name === "AbortError") return "the /models request timed out";
-  if (code === "UND_ERR_ABORTED" || /(timed out|timeout)/i.test(code)) return "the /models request timed out";
-  if (/^(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT|UND_ERR)/.test(code)) {
-    return `network error reaching mistral (${code})`;
-  }
-  if (/fetch failed|network/i.test(message)) return "network error reaching mistral";
-  return undefined;
 }
 
 /** New transcripts since `started`, and the one carrying a fresh assistant turn. */
@@ -429,9 +346,6 @@ async function main() {
     } else {
       record("run manifest", "pass", "initial secret-free manifest written before probing");
     }
-
-    // Independent of routes: Mistral discovery always runs when its key is set.
-    await checkMistralLive();
 
     // Nothing below may see a real key: prove the sandbox env is clean.
     const leaked = SECRET_ENV_KEYS.filter((key) => isolated.env[key] !== undefined);
