@@ -38,7 +38,7 @@ test("reads multiline compatibility without consuming the next field", () => {
 });
 
 function discoveryFixture(t) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "skill-selector-"));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "skill-hints-"));
   const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
   const previousHome = process.env[homeVariable];
   process.env[homeVariable] = home;

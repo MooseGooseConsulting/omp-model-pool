@@ -1,0 +1,129 @@
+import { readFileSync, statSync } from "node:fs";
+import * as path from "node:path";
+import { record } from "./host.js";
+
+type Matcher = (name: string) => boolean;
+
+export interface ExclusionConfig {
+  readonly exclude: readonly string[];
+  readonly matchers: readonly Matcher[];
+  readonly error?: string;
+}
+
+export interface ConfigNotice {
+  text: string;
+  level: "info" | "warning";
+}
+
+const emptyConfig: ExclusionConfig = { exclude: [], matchers: [] };
+
+function compile(pattern: string): Matcher {
+  const [prefix = "", ...parts] = pattern.toLowerCase().split("*");
+  if (!parts.length) return name => name === prefix;
+  const suffix = parts.pop() ?? "";
+  const middle = parts.filter(Boolean);
+  return name => {
+    if (!name.startsWith(prefix) || !name.endsWith(suffix)) return false;
+    const end = name.length - suffix.length;
+    let offset = prefix.length;
+    for (const part of middle) {
+      const index = name.indexOf(part, offset);
+      if (index === -1) return false;
+      offset = index + part.length;
+    }
+    return offset <= end;
+  };
+}
+
+function invalid(error: unknown): ExclusionConfig {
+  return { ...emptyConfig, error: error instanceof Error ? error.message : String(error) };
+}
+
+function parse(text: string): ExclusionConfig {
+  const value: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
+  const object = record(value);
+  if (!object || Array.isArray(value)) throw new Error("expected an object");
+  const { exclude } = object;
+  if (exclude === undefined) return emptyConfig;
+  if (!Array.isArray(exclude) || !exclude.every((entry: unknown): entry is string => typeof entry === "string" && entry.length > 0)) {
+    throw new Error("exclude must be an array of non-empty strings");
+  }
+  return { exclude, matchers: exclude.map(compile) };
+}
+
+export function createConfigReader(agentDir: string): { path: string; read(): ExclusionConfig } {
+  const file = path.join(agentDir, "skill-hints", "config.json");
+  let cached: { mtimeMs: number; size: number; config: ExclusionConfig } | undefined;
+  return {
+    path: file,
+    read() {
+      try {
+        const { mtimeMs, size } = statSync(file);
+        if (cached?.mtimeMs === mtimeMs && cached.size === size) return cached.config;
+        let config: ExclusionConfig;
+        try {
+          config = parse(readFileSync(file, "utf8"));
+        } catch (error) {
+          if (record(error)?.code === "ENOENT") {
+            cached = undefined;
+            return emptyConfig;
+          }
+          config = invalid(error);
+        }
+        cached = { mtimeMs, size, config };
+        return config;
+      } catch (error) {
+        cached = undefined;
+        return record(error)?.code === "ENOENT" ? emptyConfig : invalid(error);
+      }
+    },
+  };
+}
+
+export function splitCandidates<T extends { name: string }>(
+  catalog: ReadonlyMap<string, T>,
+  config: ExclusionConfig,
+): { kept: ReadonlyMap<string, T>; excluded: string[]; unmatched: string[] } {
+  if (!config.matchers.length) return { kept: catalog, excluded: [], unmatched: [] };
+  let kept: Map<string, T> | undefined;
+  const excluded: string[] = [];
+  const matched = new Set<number>();
+  for (const [key, skill] of catalog) {
+    const name = skill.name.toLowerCase();
+    let excludedSkill = false;
+    config.matchers.forEach((matches, index) => {
+      if (matches(name)) {
+        matched.add(index);
+        excludedSkill = true;
+      }
+    });
+    if (excludedSkill) {
+      (kept ??= new Map(catalog)).delete(key);
+      excluded.push(skill.name);
+    }
+  }
+  return { kept: kept ?? catalog, excluded, unmatched: config.exclude.filter((_, index) => !matched.has(index)) };
+}
+
+export function buildConfigNotice(
+  file: string,
+  config: ExclusionConfig,
+  excluded: readonly string[],
+  unmatched: readonly string[],
+): ConfigNotice | undefined {
+  if (config.error !== undefined) {
+    return { text: `Skill hints: ${file} is not valid (${config.error}), so no skills are excluded.`, level: "warning" };
+  }
+  if (!config.exclude.length) return undefined;
+  const quoted = unmatched.map(pattern => JSON.stringify(pattern)).join(", ");
+  if (!excluded.length) {
+    return { text: `Skill hints: no skill matches the exclude list in ${file}: ${quoted}.`, level: "warning" };
+  }
+  const names = [...excluded].sort().join(", ");
+  const count = `${excluded.length} ${excluded.length === 1 ? "skill" : "skills"}`;
+  const warning = unmatched.length ? ` No skill matches: ${quoted}.` : "";
+  return {
+    text: `Skill hints: ${count} excluded from suggestions (${names}). Edit ${file} to change.${warning}`,
+    level: unmatched.length ? "warning" : "info",
+  };
+}

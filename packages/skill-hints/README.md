@@ -1,0 +1,23 @@
+# OMP Skill Hints
+
+Suggests up to three relevant skills for a prompt without loading them. After compaction, it reminds the agent to re-read skills whose instructions fell out of context.
+
+From the repository root, run `omp plugin link ./packages/skill-hints`, then start a new OMP session. If you already installed the standalone extension, disable that copy before linking this package to avoid duplicate hints.
+
+Upgrading? Run `omp plugin uninstall omp-skill-selector`, then link the new path.
+
+- `SKILL_HINTS_TIMEOUT_MS` sets the native judge timeout in milliseconds (default: `2000`).
+- `SKILL_HINTS_DEBUG` includes judge error details in the log when set to a nonempty value.
+- The log is at `<agentDir>/skill-hints/hints.log` (normally `~/.omp/agent/skill-hints/hints.log`). When an append would bring it over 1 MiB, it rotates to `hints.log.1`. Prompt entries contain a character count and a truncated SHA-256 hash, not prompt text.
+- To disable the package, run `omp plugin disable omp-skill-hints` and restart OMP.
+
+## Excluding skills
+
+To keep skills out of suggestions, create `<agentDir>/skill-hints/config.json` with an exclusion list:
+
+```json
+{ "exclude": ["grill-me", "to-*"] }
+```
+
+Each pattern matches the whole skill name, case-insensitively. `*` is the only wildcard and matches any run of characters, including none. Edits apply from the next prompt, and the excluded skill names are shown when a session starts.
+You can still invoke excluded skills yourself.

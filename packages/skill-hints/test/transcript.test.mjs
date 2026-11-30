@@ -28,7 +28,7 @@ function compaction(firstKeptEntryId, id = "compaction") {
 
 const reset = { type: "reset_boundary", id: "reset" };
 
-test("skill body references accept line selectors and reject resources", () => {
+test("skill body references accept line ranges and reject resources", () => {
   const files = skillFiles(catalog, cwd, "win32");
   for (const ref of ["skill://pdf", "skill://pdf/SKILL.md", "skill://pdf/SKILL.md:raw:1-40", "skill://pdf:5-16,960-973", "~/skills/pdf/skill.md:raw:1-40"]) {
     assert.equal(skillBody(ref, files, cwd, "win32"), "pdf", ref);
