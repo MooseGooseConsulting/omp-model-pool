@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createCandidateSource, type Candidate } from "./candidates.js";
+import { buildConfigNotice, createConfigReader, isExcluded, splitCandidates, type ConfigNotice } from "./config.js";
 import { record, type CustomMessage, type ExtensionAPI, type ExtensionContext, type JudgeRequest } from "./host.js";
 import { askJudge, buildRequest, hintMessage, invokedSkill, pick } from "./judge.js";
 import { createLog } from "./log.js";
@@ -15,12 +16,14 @@ function isAdvisor({ id, name }: ExtensionContext["agent"]): boolean {
   return id === "advisor" || name === "advisor";
 }
 
-const deadlineExceeded = Symbol("skill selector deadline exceeded");
+const deadlineExceeded = Symbol("skill-hints deadline exceeded");
 type HintPromise = Promise<{ message: CustomMessage } | undefined>;
 
 export default function (pi: ExtensionAPI): void {
   const candidates = createCandidateSource(pi);
-  const writeLog = createLog(pi.pi.getAgentDir());
+  const agentDir = pi.pi.getAgentDir();
+  const config = createConfigReader(agentDir);
+  const writeLog = createLog(agentDir);
   let memo: { sessionId: string; key: string; promise: HintPromise } | undefined;
 
   function log(ctx: ExtensionContext, sessionId: string, event: string, fields: Record<string, unknown>) {
@@ -28,10 +31,30 @@ export default function (pi: ExtensionAPI): void {
     writeLog(sessionId, event, { ...fields, agent: { kind, name, id, ...(parentId === undefined ? {} : { parentId }) } });
   }
 
-  pi.setLabel("Skill selector");
+  pi.setLabel("Skill hints");
+  pi.on("session_start", async (_event, ctx) => {
+    if (ctx.agent.kind !== "main") return;
+    const sessionId = ctx.sessionManager.getSessionId();
+    let notice: ConfigNotice | undefined;
+    try {
+      const settings = config.read();
+      const { excluded, unmatched } = settings.exclude.length
+        ? splitCandidates(await candidates.list(ctx.cwd), settings)
+        : { excluded: [], unmatched: [] };
+      notice = buildConfigNotice(config.path, settings, excluded, unmatched);
+      if (settings.error !== undefined) log(ctx, sessionId, "config-error", { reason: settings.error });
+      else log(ctx, sessionId, "config", { exclude: settings.exclude, matched: excluded.sort(), unmatched });
+    } catch (error) {
+      log(ctx, sessionId, "config-error", { reason: error instanceof Error ? error.message : String(error) });
+    }
+    try {
+      if (notice && typeof ctx.ui?.notify === "function") ctx.ui.notify(notice.text, notice.level);
+    } catch { /* A startup notice must not break the session. */ }
+  });
+
   pi.on("before_agent_start", async (event, ctx) => {
     const start = performance.now();
-    const configuredTimeout = Number(process.env.SKILL_SELECTOR_TIMEOUT_MS);
+    const configuredTimeout = Number(process.env.SKILL_HINTS_TIMEOUT_MS);
     const deadline = start + (Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 2000);
     if (event.reason !== "prompt" || isAdvisor(ctx.agent)) return;
     const prompt = event.prompt.trim();
@@ -42,14 +65,14 @@ export default function (pi: ExtensionAPI): void {
       log(ctx, sessionId, "skip", { reason: "skill-invocation", name, ...promptInfo });
       return;
     }
-    // Skip short acknowledgements without treating longer unspaced requests as acknowledgements.
-    if (prompt.length <= 16 && !/\s/.test(prompt)) {
+    // Skip short acknowledgements ("ok", "thanks"); a short prompt in a script written without spaces is a real request.
+    if (/^[\x21-\x7e]{1,16}$/.test(prompt)) {
       log(ctx, sessionId, "skip", { reason: "short", ...promptInfo });
       return;
     }
     const folders: Record<string, number> = Object.create(null);
     const inContext: string[] = [];
-    const fields = { ...promptInfo, candidates: 0, folders, inContext };
+    const fields = { ...promptInfo, candidates: 0, excluded: 0, folders, inContext };
     const timer = new AbortController();
     let ownPromise: HintPromise | undefined;
     function timeLeft() {
@@ -58,7 +81,9 @@ export default function (pi: ExtensionAPI): void {
       return ms;
     }
     async function select() {
-      const catalog = await candidates.list(ctx.cwd);
+      const settings = config.read();
+      const { kept: catalog, excluded } = splitCandidates(await candidates.list(ctx.cwd), settings);
+      fields.excluded = excluded.length;
       timeLeft();
       const { touches, contextStart } = scanTranscript(ctx.sessionManager.getBranch(), catalog, ctx.cwd);
       const visible = new Set<string>();
@@ -77,7 +102,7 @@ export default function (pi: ExtensionAPI): void {
         return;
       }
       const request = buildRequest(prompt, remaining);
-      const key = createHash("sha256").update(JSON.stringify(request.state)).digest("hex");
+      const key = createHash("sha256").update(JSON.stringify([request.state, remaining.map(skill => skill.ref)])).digest("hex");
       if (memo?.sessionId === sessionId && memo.key === key) {
         const hint = await memo.promise;
         timeLeft();
@@ -127,7 +152,7 @@ export default function (pi: ExtensionAPI): void {
       log(ctx, sessionId, "judge-failed", {
         ...fields,
         error: timedOut ? "timeout" : typeof name === "string" ? name : "unknown",
-        ...(process.env.SKILL_SELECTOR_DEBUG && error instanceof Error ? { detail: error.message.slice(0, 300) } : {}),
+        ...(process.env.SKILL_HINTS_DEBUG && error instanceof Error ? { detail: error.message.slice(0, 300) } : {}),
         ms: Math.round(performance.now() - start),
       });
     } finally {
@@ -139,20 +164,24 @@ export default function (pi: ExtensionAPI): void {
     const catalog = await candidates.list(ctx.cwd);
     const scan = scanTranscript(ctx.sessionManager.getBranch(), catalog, ctx.cwd);
     const entry = event.compactionEntry;
-    const { gone, stillInContext, unreadHints } = lostSkills(scan, entry.firstKeptEntryId, entry.id);
+    const { gone, stillInContext, unreadHints: unreadAll } = lostSkills(scan, entry.firstKeptEntryId, entry.id);
+    // A skill excluded after it was suggested must not be suggested again; one already read still gets its reminder.
+    const settings = config.read();
+    const unreadHints = unreadAll.filter(name => !isExcluded(settings, name));
     if (!gone.length && !unreadHints.length) return;
     function describe(name: string, state: "read" | "suggested") {
-      return { name, ref: catalog.get(name)?.ref ?? `skill://${name}`, state };
+      return { name, ref: catalog.get(name)?.ref ?? scan.refs.get(name) ?? `skill://${name}`, state };
     }
     const read = gone.map(name => describe(name, "read"));
     const suggested = unreadHints.map(name => describe(name, "suggested"));
     const references = (skills: typeof read) => skills.map(({ name, ref }) => `${name} (read ${ref})`).join(", ");
     const content = [];
     if (read.length) {
-      content.push(`Skill selector: this conversation was just compacted, and the instructions of skills read earlier are no longer in context: ${references(read)}. Re-read one if the work still depends on it.`);
+      content.push(`Skill hints: this conversation was just compacted, and the instructions of skills read earlier are no longer in context: ${references(read)}. Re-read one if the work still depends on it.`);
     }
     if (suggested.length) {
-      content.push(`Skills suggested earlier and not yet read are also out of context: ${references(suggested)}.`);
+      const intro = read.length ? "Skills" : "Skill hints: skills";
+      content.push(`${intro} suggested earlier and not yet read are also out of context: ${references(suggested)}.`);
     }
     // Mid-run, "nextTurn" would hold the note until the next user prompt.
     // Idle, "aside" would start a turn nobody asked for.

@@ -11,7 +11,6 @@ interface CompactionEntry {
   firstKeptEntryId: string;
 }
 
-// The selector only inspects these entry and message variants.
 export type SessionEntry = CompactionEntry
   | { type: "custom_message"; id: string; customType: string; details?: unknown }
   | { type: "message"; id: string; message: SessionMessage }
@@ -28,6 +27,7 @@ export interface ExtensionContext {
   sessionManager: { getSessionId(): string; getBranch(): readonly SessionEntry[] };
   modelRegistry: unknown;
   model?: unknown;
+  ui?: { notify(message: string, level: "info" | "warning" | "error"): void };
   isIdle(): boolean;
 }
 
@@ -48,6 +48,7 @@ export interface ExtensionAPI {
   };
   setLabel(label: string): void;
   sendMessage(message: CustomMessage, options: { deliverAs: "nextTurn" | "aside" }): void;
+  on(event: "session_start", handler: (event: unknown, ctx: ExtensionContext) => Promise<void>): void;
   on(event: "before_agent_start", handler: (event: { reason: string; prompt: string }, ctx: ExtensionContext) => Promise<{ message: CustomMessage } | undefined>): void;
   on(event: "session_compact", handler: (event: { compactionEntry: CompactionEntry }, ctx: ExtensionContext) => Promise<void>): void;
   on(event: "tool_result", handler: (event: { toolName: string; isError?: boolean; input: unknown }, ctx: ExtensionContext) => Promise<void>): void;

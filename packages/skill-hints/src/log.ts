@@ -4,8 +4,8 @@ import * as path from "node:path";
 const MAX_BYTES = 1024 * 1024;
 
 export function createLog(agentDir: string): (sessionId: string, event: string, fields: Record<string, unknown>) => void {
-  const dir = path.join(agentDir, "skill-selector");
-  const logPath = path.join(dir, "selector.log");
+  const dir = path.join(agentDir, "skill-hints");
+  const logPath = path.join(dir, "hints.log");
   let size = 0;
   try {
     fs.mkdirSync(dir, { recursive: true });

@@ -28,7 +28,7 @@ function compaction(firstKeptEntryId, id = "compaction") {
 
 const reset = { type: "reset_boundary", id: "reset" };
 
-test("skill body references accept line selectors and reject resources", () => {
+test("skill body references accept line ranges and reject resources", () => {
   const files = skillFiles(catalog, cwd, "win32");
   for (const ref of ["skill://pdf", "skill://pdf/SKILL.md", "skill://pdf/SKILL.md:raw:1-40", "skill://pdf:5-16,960-973", "~/skills/pdf/skill.md:raw:1-40"]) {
     assert.equal(skillBody(ref, files, cwd, "win32"), "pdf", ref);
@@ -48,6 +48,14 @@ test("relative skill reads resolve from the agent's working directory", () => {
   const entries = [readCall("local", ref), readResult("local")];
   assert.deepEqual(scanTranscript(entries, localCatalog, agentCwd).touches, [{ kind: "load", name: "local", index: 1 }]);
   assert.deepEqual(scanTranscript(entries, localCatalog, cwd).touches, []);
+});
+
+test("a read of a suggested path counts when the skill is missing from a later scan", () => {
+  const ref = "C:\\Skills\\Gone\\SKILL.md:raw";
+  const hint = { type: "custom_message", id: "hint", customType: "skill-hint", details: { skills: [{ name: "gone", ref }] } };
+  const scan = scanTranscript([hint, readCall("gone", ref), readResult("gone")], new Map(), cwd, "win32");
+  assert.deepEqual(scan.touches, [{ kind: "hint", name: "gone", index: 0 }, { kind: "load", name: "gone", index: 2 }]);
+  assert.equal(scan.refs.get("gone"), ref);
 });
 
 test("skill paths only fold case on Windows", () => {

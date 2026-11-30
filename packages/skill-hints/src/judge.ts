@@ -41,7 +41,7 @@ export function pick(answers: JudgeAnswers, candidates: readonly Candidate[]): {
 
 export function hintMessage(picked: readonly ScoredSkill[]): { message: CustomMessage } | undefined {
   if (!picked.length) return;
-  const intro = "Skill selector: these skills look relevant to the request above. Each is a set of instructions for one kind of task, and none of them is loaded yet. If one fits what you are about to do, read it before you start; otherwise ignore this note.";
+  const intro = "Skill hints: these skills look relevant to the request above. Each is a set of instructions for one kind of task, and none of them is loaded yet. If one fits what you are about to do, read it before you start; otherwise ignore this note.";
   const blocks = picked.map(({ skill }) => `- ${skill.name}: ${skill.description.trim().replace(/\s+/g, " ")}\n  Load with: read ${skill.ref}`);
   return { message: {
     customType: "skill-hint",
@@ -57,7 +57,7 @@ export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request:
   const signal = AbortSignal.timeout(timeoutMs);
   const checkDeadline = () => {
     signal.throwIfAborted();
-    if (performance.now() >= deadline) throw new DOMException("Skill judge timed out", "TimeoutError");
+    if (performance.now() >= deadline) throw new DOMException("skill-hints: the judge timed out", "TimeoutError");
   };
   checkDeadline();
   const { resolveJudge, journalJudgmentUsage } = await (judgment ??= import("@oh-my-pi/pi-coding-agent/judgment") as Promise<JudgmentModule>);
@@ -67,13 +67,13 @@ export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request:
     registry: ctx.modelRegistry,
     sessionModel: ctx.model,
     sessionId: ctx.sessionManager.getSessionId(),
-    purpose: "skill-selector",
+    purpose: "skill-hints",
     onUsage: journalJudgmentUsage(ctx.sessionManager),
   });
   return judge.withCandidate((candidate, kind) => {
     checkDeadline();
     // A chat fallback would bill every question to a chat model.
-    if (kind !== "native") throw new Error("skill-selector: the judge role has no native backend");
+    if (kind !== "native") throw new Error("skill-hints: the judge role has no native backend");
     return candidate.judge(request, { signal });
   }, { signal });
 }
