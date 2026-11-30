@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildRequest, hintMessage, pick } from "../dist/judge.js";
+import { buildRequest, hintMessage, invokedSkill, pick } from "../dist/judge.js";
 
 function candidate(name, description = `Instructions for ${name}`) {
   return { name, description, filePath: `/skills/${name}/SKILL.md`, ref: `skill://${name}` };
@@ -10,12 +10,30 @@ function answer(noul) {
   return { type: "noul", noul };
 }
 
-test("buildRequest truncates only the prompt, not the skill descriptions", () => {
+test("invokedSkill recognizes only the leading explicit OMP invocation header", () => {
+  const header = '[IMPORTANT: User invoked the "pdf-tools" skill; follow its instructions. Full skill below.]';
+  const expansion = `${header}\n\nSkill instructions.\n\n---\n\n[Skill directory: /skills/pdf-tools]\nUser: Merge these PDFs.`;
+  assert.equal(invokedSkill(expansion), "pdf-tools");
+  assert.equal(invokedSkill(expansion.replaceAll("\n", "\r\n")), "pdf-tools");
+  assert.equal(invokedSkill("Skill instructions.\n\n---\n\nSkill: /skills/pdf-tools/SKILL.md"), undefined);
+  assert.equal(invokedSkill("/skill:pdf-tools Merge these PDFs."), undefined);
+  assert.equal(invokedSkill(`Here is an example:\n${expansion}`), undefined);
+  assert.equal(invokedSkill(`${header} as quoted in an example.`), undefined);
+});
+
+test("buildRequest preserves the head and tail of long prompts and the full skill descriptions", () => {
   const description = "description ".repeat(400);
-  const { state, questions } = buildRequest("a".repeat(4000) + "omitted", [candidate("pdf", description)]);
-  assert.equal(state.request, "a".repeat(4000));
+  const head = "a".repeat(2500);
+  const tail = "Merge these PDFs, too.".padStart(1500, "b");
+  const exact = head + "b".repeat(1500);
+  const candidates = [candidate("pdf", description)];
+  assert.equal(buildRequest(exact, candidates).state.request, exact);
+  const { state, questions } = buildRequest(`${head}omitted${tail}`, candidates);
+  assert.equal(state.request, `${head}\n[...]\n${tail}`);
   assert.equal(state.skills.pdf, description);
-  assert.match(questions.pdf.instructions, /`skills\.pdf`.*`request`/);
+  assert.match(questions.pdf.instructions, /Judge only the "pdf" skill.*`skills\.pdf`.*`request`.*ask for advice/);
+  assert.match(questions.pdf.criteria.true, /choose a tool for work within the stated scope/);
+  assert.match(questions.pdf.criteria.false, /not a match if the description requires a specific one/);
 });
 
 test("pick ranks by probability, applies an inclusive threshold, and caps hints at three", () => {

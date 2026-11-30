@@ -3,8 +3,13 @@ import type { CustomMessage, ExtensionAPI, ExtensionContext, JudgeAnswers, Judge
 
 type ScoredSkill = { skill: Candidate; p: number };
 
+// Import dynamically so this package does not depend on OMP.
 const judgmentSpecifier: string = "@oh-my-pi/pi-coding-agent/judgment";
 let judgment: Promise<JudgmentModule> | undefined;
+
+export function invokedSkill(prompt: string): string | undefined {
+  return /^\[IMPORTANT: User invoked the "([^"\r\n]+)" skill; follow its instructions\. Full skill below\.\]\r?\n\r?\n/.exec(prompt)?.[1];
+}
 
 export function buildRequest(prompt: string, candidates: readonly Candidate[]): JudgeRequest {
   const skills: Record<string, string> = Object.create(null);
@@ -13,14 +18,15 @@ export function buildRequest(prompt: string, candidates: readonly Candidate[]): 
     skills[name] = description;
     questions[name] = {
       type: "noul",
-      instructions: `\`skills.${name}\` describes an instruction pack named "${name}" and when to use it. Is carrying out \`request\` a case that description says to use it for?`,
+      instructions: `Judge only the "${name}" skill, described at \`skills.${name}\`. Does \`request\` ask to do work that this description says to use the "${name}" skill for, or ask for advice on doing that same work?`,
       criteria: {
-        true: "The request is the kind of task the description names; loading the pack would directly help do it.",
-        false: "The request is a different kind of task, is too vague to tell, or only shares a general topic or keyword with the description.",
+        true: `The request asks to do, learn how to do, or choose a tool for work within the stated scope of "${name}". The requested input, output, or technology matches any scope requirements in its description.`,
+        false: `The "${name}" description does not cover the requested work, the request is too vague, or the match is only a shared keyword or generic operation. Work with a different input, output, or technology is not a match if the description requires a specific one.`,
       },
     };
   }
-  return { state: { request: prompt.slice(0, 4000), skills }, questions };
+  const request = prompt.length > 4000 ? `${prompt.slice(0, 2500)}\n[...]\n${prompt.slice(-1500)}` : prompt;
+  return { state: { request, skills }, questions };
 }
 
 export function pick(answers: JudgeAnswers, candidates: readonly Candidate[]): { ranked: ScoredSkill[]; picked: ScoredSkill[] } {
@@ -46,7 +52,15 @@ export function hintMessage(picked: readonly ScoredSkill[]): { message: CustomMe
 }
 
 export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request: JudgeRequest, timeoutMs: number): Promise<JudgeResult> {
+  const deadline = performance.now() + timeoutMs;
+  const signal = AbortSignal.timeout(timeoutMs);
+  const checkDeadline = () => {
+    signal.throwIfAborted();
+    if (performance.now() >= deadline) throw new DOMException("Skill judge timed out", "TimeoutError");
+  };
+  checkDeadline();
   const { resolveJudge, journalJudgmentUsage } = await (judgment ??= import(judgmentSpecifier) as Promise<JudgmentModule>);
+  checkDeadline();
   const judge = resolveJudge({
     settings: pi.pi.settings,
     registry: ctx.modelRegistry,
@@ -55,8 +69,8 @@ export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request:
     purpose: "skill-selector",
     onUsage: journalJudgmentUsage(ctx.sessionManager),
   });
-  const signal = AbortSignal.timeout(timeoutMs);
   return judge.withCandidate((candidate, kind) => {
+    checkDeadline();
     // A chat fallback would bill every question to a chat model.
     if (kind !== "native") throw new Error("skill-selector: the judge role has no native backend");
     return candidate.judge(request, { signal });

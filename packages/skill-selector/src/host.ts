@@ -23,7 +23,8 @@ type SessionMessage =
   | { role: string };
 
 export interface ExtensionContext {
-  agent: { kind: string };
+  agent: { kind: string; name: string; id: string; parentId?: string };
+  cwd: string;
   sessionManager: { getSessionId(): string; getBranch(): readonly SessionEntry[] };
   modelRegistry: unknown;
   model?: unknown;
@@ -35,7 +36,7 @@ export interface CustomMessage {
   display: true;
   attribution: "agent";
   content: string;
-  details: { skills: { name: string; ref: string; p?: number }[] };
+  details: { skills: { name: string; ref: string; p?: number; state?: "read" | "suggested" }[] };
 }
 
 export interface ExtensionAPI {

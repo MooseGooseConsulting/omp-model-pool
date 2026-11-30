@@ -7,6 +7,8 @@ type Touch = { kind: "hint" | "note" | "load"; name: string; index: number };
 interface TranscriptScan {
   touches: Touch[];
   indices: Map<string, number>;
+  priorStarts: Map<string, number>;
+  resetStart: number;
   contextStart: number;
 }
 
@@ -32,11 +34,18 @@ export function scanTranscript(entries: readonly SessionEntry[], catalog: Readon
   const indices = new Map<string, number>();
   const pending = new Map<string, string>();
   const touches: Touch[] = [];
-  let lastCompaction: { firstKeptEntryId: string; index: number } | undefined;
+  const priorStarts = new Map<string, number>();
+  let resetStart = 0;
+  let contextStart = 0;
   for (const [index, entry] of entries.entries()) {
     indices.set(entry.id, index);
-    if (entry.type === "compaction" && "firstKeptEntryId" in entry) {
-      lastCompaction = { firstKeptEntryId: entry.firstKeptEntryId, index };
+    if (entry.type === "reset_boundary") {
+      resetStart = index + 1;
+      contextStart = resetStart;
+      pending.clear();
+    } else if (entry.type === "compaction" && "firstKeptEntryId" in entry) {
+      priorStarts.set(entry.id, contextStart);
+      contextStart = Math.max(resetStart, indices.get(entry.firstKeptEntryId) ?? index);
     } else if (entry.type === "custom_message" && "customType" in entry) {
       const details = record(entry.details);
       if (entry.customType === "skill-prompt" && typeof details?.name === "string") {
@@ -68,22 +77,31 @@ export function scanTranscript(entries: readonly SessionEntry[], catalog: Readon
       }
     }
   }
-  const contextStart = lastCompaction ? indices.get(lastCompaction.firstKeptEntryId) ?? lastCompaction.index : 0;
-  return { touches, indices, contextStart };
+  return { touches, indices, priorStarts, resetStart, contextStart };
 }
 
-export function lostSkills(scan: TranscriptScan, boundaryEntryId: string, compactionEntryId: string): { gone: string[]; stillInContext: string[] } {
-  const { touches, indices } = scan;
-  const boundary = indices.get(boundaryEntryId) ?? indices.get(compactionEntryId) ?? indices.size;
+export function lostSkills(scan: TranscriptScan, boundaryEntryId: string, compactionEntryId: string): {
+  gone: string[];
+  stillInContext: string[];
+  unreadHints: string[];
+} {
+  const { touches, indices, priorStarts, resetStart, contextStart } = scan;
+  const previousStart = Math.max(resetStart, priorStarts.get(compactionEntryId) ?? contextStart);
+  const boundary = Math.max(resetStart, indices.get(boundaryEntryId) ?? indices.get(compactionEntryId) ?? indices.size);
   const gone = new Set<string>();
   const stillInContext = new Set<string>();
+  const unreadHints = new Set<string>();
   for (const { kind, name, index } of touches) {
-    if (index < boundary) {
-      if (kind === "load") gone.add(name);
-    } else if (kind !== "hint") {
-      gone.delete(name);
+    if (index < resetStart) continue;
+    if (kind === "load" || index >= boundary) unreadHints.delete(name);
+    if (index >= boundary) {
+      if (kind !== "hint") gone.delete(name);
       if (kind === "load") stillInContext.add(name);
+    } else if (index >= previousStart) {
+      if (kind === "hint") unreadHints.add(name);
+      else gone.add(name);
     }
   }
-  return { gone: [...gone], stillInContext: [...stillInContext] };
+  for (const name of gone) unreadHints.delete(name);
+  return { gone: [...gone], stillInContext: [...stillInContext], unreadHints: [...unreadHints] };
 }

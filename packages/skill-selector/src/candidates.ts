@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { createInterface } from "node:readline";
 import { record, type ExtensionAPI, type Skill } from "./host.js";
 
 export interface Candidate {
@@ -10,26 +11,83 @@ export interface Candidate {
   ref: string;
 }
 
-function addCandidates(target: Map<string, Candidate>, skills: readonly Skill[], ref: (skill: Skill) => string) {
+const FRONTMATTER_DELIMITER = /^---[ \t]*$/;
+const CACHE_TTL_MS = 30_000;
+
+export function isOmpCompatible(markdown: string): boolean {
+  const frontmatter = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)^---[ \t]*\r?$/m.exec(markdown);
+  if (!frontmatter || frontmatter.index !== 0) return true;
+  const field = /^compatibility[ \t]*:[ \t]*([^\r\n]*)/m.exec(frontmatter[1] ?? "");
+  if (!field) return true;
+
+  const inline = field[1] ?? "";
+  const quoted = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^']|'')*)')[ \t]*(?:#.*)?$/.exec(inline);
+  let value = quoted ? (quoted[1] ?? quoted[2] ?? "") : inline.replace(/(?:^|[ \t]+)#.*$/, "").trim();
+  if (!quoted && /^[>|](?:[+-][1-9]?|[1-9][+-]?)?$/.test(value)) {
+    value = /^(?:\r?\n(?:[ \t]+[^\r\n]*|(?=\r?\n)))*/.exec(frontmatter[1]?.slice(field.index + field[0].length) ?? "")?.[0] ?? "";
+  }
+  return !value.trim() || /\b(?:omp|oh-my-pi)\b/i.test(value);
+}
+
+async function readSkillHead(filePath: string): Promise<string> {
+  const stream = fs.createReadStream(filePath, { encoding: "utf8" });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  const head: string[] = [];
+  try {
+    for await (const line of lines) {
+      if (head.length === 0 && !FRONTMATTER_DELIMITER.test(line.replace(/^\uFEFF/, ""))) break;
+      head.push(line);
+      if (head.length > 1 && FRONTMATTER_DELIMITER.test(line)) break;
+    }
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+  return head.join("\n");
+}
+
+async function addScannedCandidates(target: Map<string, Candidate>, skills: readonly Skill[]) {
   for (const skill of skills) {
-    const { name, description, filePath } = skill;
-    if (skill.hide !== true && description.trim() && !target.has(name)) {
-      target.set(name, { name, description, filePath, ref: ref(skill) });
+    const { name, description } = skill;
+    if (skill.hide === true || !description.trim() || target.has(name)) continue;
+    const filePath = path.resolve(skill.filePath);
+    if (isOmpCompatible(await readSkillHead(filePath))) {
+      target.set(name, { name, description, filePath, ref: `${filePath}:raw` });
     }
   }
+}
+
+async function readDirectory(dir: string): Promise<fs.Dirent[]> {
+  try {
+    return await fs.promises.readdir(dir, { withFileTypes: true });
+  } catch (error) {
+    const code = record(error)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    throw error;
+  }
+}
+
+async function scanAncestorSkills(pi: ExtensionAPI, cwd: string) {
+  const found = new Map<string, Candidate>();
+  const home = path.resolve(os.homedir());
+  for (let ancestor = cwd; ; ancestor = path.dirname(ancestor)) {
+    if (path.relative(ancestor, home) === "") break;
+    const dir = path.join(ancestor, ".agents", "skills");
+    const entries = await readDirectory(dir);
+    if (entries.some(entry => !entry.name.startsWith(".") && (entry.isDirectory() || entry.isSymbolicLink()))) {
+      const { skills } = await pi.pi.loadSkillsFromDir({ dir, source: "agents:project" });
+      await addScannedCandidates(found, skills);
+    }
+    if (path.dirname(ancestor) === ancestor) break;
+  }
+  return found;
 }
 
 async function scanClaudeSkills(pi: ExtensionAPI) {
   const found = new Map<string, Candidate>();
   async function visit(dir: string, depth: number) {
     if (fs.existsSync(path.join(dir, "SKILL.md"))) return;
-    let entries: fs.Dirent[];
-    try {
-      entries = await fs.promises.readdir(dir, { withFileTypes: true });
-    } catch (error) {
-      if (record(error)?.code === "ENOENT") return;
-      throw error;
-    }
+    const entries = await readDirectory(dir);
     let isRoot = false;
     const subdirs: string[] = [];
     for (const entry of entries) {
@@ -40,7 +98,7 @@ async function scanClaudeSkills(pi: ExtensionAPI) {
     }
     if (isRoot) {
       const { skills } = await pi.pi.loadSkillsFromDir({ dir, source: "claude:user" });
-      addCandidates(found, skills, skill => path.resolve(skill.filePath));
+      await addScannedCandidates(found, skills);
     }
     for (const child of subdirs) await visit(child, depth + 1);
   }
@@ -48,16 +106,43 @@ async function scanClaudeSkills(pi: ExtensionAPI) {
   return found;
 }
 
-export function createCandidateSource(pi: ExtensionAPI): { list(): Promise<Map<string, Candidate>> } {
-  let claudeCache: { until: number; promise: Promise<Map<string, Candidate>> } | undefined;
+interface ScanCache {
+  until: number;
+  promise: Promise<Map<string, Candidate>>;
+}
+
+export function createCandidateSource(pi: ExtensionAPI): { list(cwd: string): Promise<Map<string, Candidate>> } {
+  const ancestorCache = new Map<string, ScanCache>();
+  let claudeCache: ScanCache | undefined;
   return {
-    async list() {
-      const merged = new Map<string, Candidate>();
-      addCandidates(merged, pi.pi.getActiveSkills(), skill => `skill://${skill.name}`);
+    async list(cwd) {
       const now = Date.now();
-      if (!claudeCache || claudeCache.until <= now) claudeCache = { until: now + 30_000, promise: scanClaudeSkills(pi) };
-      for (const [name, candidate] of await claudeCache.promise) {
-        if (!merged.has(name)) merged.set(name, candidate);
+      const root = path.resolve(cwd);
+      let ancestors = ancestorCache.get(root);
+      if (!ancestors || ancestors.until <= now) {
+        for (const [key, cached] of ancestorCache) {
+          if (cached.until <= now) ancestorCache.delete(key);
+        }
+        ancestors = { until: now + CACHE_TTL_MS, promise: scanAncestorSkills(pi, root) };
+        ancestorCache.set(root, ancestors);
+      }
+      if (!claudeCache || claudeCache.until <= now) {
+        claudeCache = { until: now + CACHE_TTL_MS, promise: scanClaudeSkills(pi) };
+      }
+      const scanned = await Promise.all([ancestors.promise, claudeCache.promise]);
+      const active = pi.pi.getActiveSkills();
+      const known = new Set<string>();
+      const merged = new Map<string, Candidate>();
+      for (const skill of active) {
+        const { name, description, filePath } = skill;
+        if (known.has(name)) continue;
+        known.add(name);
+        if (skill.hide !== true && description.trim()) merged.set(name, { name, description, filePath, ref: `skill://${name}` });
+      }
+      for (const candidates of scanned) {
+        for (const [name, candidate] of candidates) {
+          if (!known.has(name) && !merged.has(name)) merged.set(name, candidate);
+        }
       }
       return merged;
     },
