@@ -3,8 +3,9 @@ import type { CustomMessage, ExtensionAPI, ExtensionContext, JudgeAnswers, Judge
 
 type ScoredSkill = { skill: Candidate; p: number };
 
-// Import dynamically so this package does not depend on OMP.
-const judgmentSpecifier: string = "@oh-my-pi/pi-coding-agent/judgment";
+// OMP resolves its own package names only in literal import specifiers; a specifier held in a variable
+// fails with "Cannot find package". The module's shape is declared in omp-judgment.d.ts so this package
+// still takes no OMP dependency.
 let judgment: Promise<JudgmentModule> | undefined;
 
 export function invokedSkill(prompt: string): string | undefined {
@@ -59,7 +60,7 @@ export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request:
     if (performance.now() >= deadline) throw new DOMException("Skill judge timed out", "TimeoutError");
   };
   checkDeadline();
-  const { resolveJudge, journalJudgmentUsage } = await (judgment ??= import(judgmentSpecifier) as Promise<JudgmentModule>);
+  const { resolveJudge, journalJudgmentUsage } = await (judgment ??= import("@oh-my-pi/pi-coding-agent/judgment") as Promise<JudgmentModule>);
   checkDeadline();
   const judge = resolveJudge({
     settings: pi.pi.settings,

@@ -115,11 +115,13 @@ export default function (pi: ExtensionAPI): void {
       return await Promise.race([timeout, select()]);
     } catch (error) {
       if (ownPromise && memo?.promise === ownPromise) memo = undefined;
-      // Provider errors may echo request text, so do not log their messages.
+      // Provider errors may echo request text, so the message is logged only when debugging is asked for.
       const timedOut = error === deadlineExceeded || performance.now() >= deadline || record(error)?.name === "TimeoutError";
+      const name = record(error)?.name;
       log(ctx, sessionId, "judge-failed", {
         ...fields,
-        ...(timedOut ? { error: "timeout" } : {}),
+        error: timedOut ? "timeout" : typeof name === "string" ? name : "unknown",
+        ...(process.env.SKILL_SELECTOR_DEBUG && error instanceof Error ? { detail: error.message.slice(0, 300) } : {}),
         ms: Math.round(performance.now() - start),
       });
     } finally {
