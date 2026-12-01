@@ -51,6 +51,7 @@ export interface ExtensionAPI {
   on(event: "session_start", handler: (event: unknown, ctx: ExtensionContext) => Promise<void>): void;
   on(event: "before_agent_start", handler: (event: { reason: string; prompt: string }, ctx: ExtensionContext) => Promise<{ message: CustomMessage } | undefined>): void;
   on(event: "session_compact", handler: (event: { compactionEntry: CompactionEntry }, ctx: ExtensionContext) => Promise<void>): void;
+  on(event: "tool_call", handler: (event: { toolName: string; input: Record<string, unknown> }, ctx: ExtensionContext) => Promise<{ input: Record<string, unknown> } | undefined>): void;
   on(event: "tool_result", handler: (event: { toolName: string; isError?: boolean; input: unknown }, ctx: ExtensionContext) => Promise<void>): void;
 }
 

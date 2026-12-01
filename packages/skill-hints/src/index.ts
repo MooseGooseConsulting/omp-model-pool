@@ -6,7 +6,7 @@ import { buildConfigNotice, createConfigReader, isExcluded, splitCandidates, typ
 import { record, type CustomMessage, type ExtensionAPI, type ExtensionContext, type JudgeRequest } from "./host.js";
 import { askJudge, buildRequest, hintMessage, invokedSkill, pick } from "./judge.js";
 import { createLog } from "./log.js";
-import { lostSkills, scanTranscript, skillBody, skillFiles } from "./transcript.js";
+import { externalSkillPath, lostSkills, scanTranscript, skillBody, skillFiles } from "./transcript.js";
 
 function promptFields(prompt: string) {
   return { promptChars: prompt.length, promptHash: createHash("sha256").update(prompt).digest("hex").slice(0, 12) };
@@ -174,14 +174,15 @@ export default function (pi: ExtensionAPI): void {
     }
     const read = gone.map(name => describe(name, "read"));
     const suggested = unreadHints.map(name => describe(name, "suggested"));
-    const references = (skills: typeof read) => skills.map(({ name, ref }) => `${name} (read ${ref})`).join(", ");
+    // A skill missing from this scan cannot be redirected, so it keeps the path it was suggested with.
+    const references = (skills: typeof read) => skills.map(({ name, ref }) => `${name} (read ${catalog.has(name) ? `skill://${name}` : ref})`).join(", ");
     const content = [];
     if (read.length) {
-      content.push(`Skill hints: this conversation was just compacted, and the instructions of skills read earlier are no longer in context: ${references(read)}. Re-read one if the work still depends on it.`);
+      content.push(`Skill hints: compaction dropped the instructions of skills read earlier: ${references(read)}. Re-read one if the work still depends on it.`);
     }
     if (suggested.length) {
-      const intro = read.length ? "Skills" : "Skill hints: skills";
-      content.push(`${intro} suggested earlier and not yet read are also out of context: ${references(suggested)}.`);
+      const intro = read.length ? "Suggested earlier" : "Skill hints: suggested earlier";
+      content.push(`${intro}, still unread: ${references(suggested)}.`);
     }
     // Mid-run, "nextTurn" would hold the note until the next user prompt.
     // Idle, "aside" would start a turn nobody asked for.
@@ -194,6 +195,26 @@ export default function (pi: ExtensionAPI): void {
       content: content.join(" "),
       details: { skills: [...read, ...suggested] },
     }, { deliverAs });
+  });
+
+  pi.on("tool_call", async (event, ctx) => {
+    try {
+      if (event.toolName !== "read") return;
+      const ref = event.input.path;
+      if (typeof ref !== "string" || !ref.includes("skill://")) return;
+      const catalog = await candidates.list(ctx.cwd);
+      let redirected = false;
+      // `read` takes several paths joined by ";".
+      const parts = ref.split(";").map(part => {
+        const resolved = externalSkillPath(part.trim(), catalog);
+        if (resolved === undefined) return part;
+        redirected = true;
+        return resolved;
+      });
+      if (redirected) return { input: { ...event.input, path: parts.join(";") } };
+    } catch {
+      return;
+    }
   });
 
   pi.on("tool_result", async (event, ctx) => {
