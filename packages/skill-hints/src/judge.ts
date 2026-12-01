@@ -31,14 +31,12 @@ export function buildRequest(prompt: string, candidates: readonly Candidate[]): 
   return { state: { request, skills }, questions };
 }
 
-export const THRESHOLD = 0.5;
-
-export function pick(answers: JudgeAnswers, candidates: readonly Candidate[]): { ranked: ScoredSkill[]; picked: ScoredSkill[] } {
+export function pick(answers: JudgeAnswers, candidates: readonly Candidate[], threshold: number): { ranked: ScoredSkill[]; picked: ScoredSkill[] } {
   const ranked = candidates.flatMap(skill => {
     const answer = answers[skill.name];
     return answer?.type === "noul" ? [{ skill, p: answer.noul }] : [];
   }).sort((a, b) => b.p - a.p);
-  const picked = ranked.filter(({ p }) => p >= THRESHOLD).slice(0, 3);
+  const picked = ranked.filter(({ p }) => p >= threshold).slice(0, 3);
   return { ranked, picked };
 }
 

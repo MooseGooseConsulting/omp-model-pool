@@ -41,10 +41,11 @@ test("pick ranks by probability, applies an inclusive threshold, and caps hints 
   const candidates = ["low", "boundary", "best", "noAnswer", "third", "second"].map(name => candidate(name));
   const answers = { low: answer(0.499), boundary: answer(0.5), best: answer(0.9), third: answer(0.6), second: answer(0.8) };
   const names = rows => rows.map(({ skill }) => skill.name);
-  const { ranked, picked } = pick(answers, candidates);
+  const { ranked, picked } = pick(answers, candidates, 0.5);
   assert.deepEqual(names(ranked), ["best", "second", "third", "boundary", "low"]);
   assert.deepEqual(names(picked), ["best", "second", "third"]);
-  assert.deepEqual(names(pick({ low: answers.low, boundary: answers.boundary }, candidates).picked), ["boundary"]);
+  assert.deepEqual(names(pick({ low: answers.low, boundary: answers.boundary }, candidates, 0.5).picked), ["boundary"]);
+  assert.deepEqual(names(pick(answers, candidates, 0.8).picked), ["best", "second"]);
 });
 
 test("shortenDescription keeps the first sentence and normalizes whitespace", () => {
