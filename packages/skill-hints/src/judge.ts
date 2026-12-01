@@ -13,14 +13,16 @@ export function invokedSkill(prompt: string): string | undefined {
   return /^\[IMPORTANT: User invoked the "([^"\r\n]+)" skill; follow its instructions\. Full skill below\.\]\r?\n\r?\n/.exec(prompt)?.[1];
 }
 
-export function buildRequest(prompt: string, candidates: readonly Candidate[]): JudgeRequest {
+export function buildRequest(prompt: string, candidates: readonly Candidate[], context?: string): JudgeRequest {
   const skills: Record<string, string> = Object.create(null);
   const questions: Record<string, Question> = Object.create(null);
+  const contextInstruction = context === undefined ? "" :
+    " Use `context`, the recent conversation, only to understand what `request` refers to: judge the work `request` asks for, and do not count work that `context` shows is already finished.";
   for (const { name, description } of candidates) {
     skills[name] = description;
     questions[name] = {
       type: "noul",
-      instructions: `Judge only the "${name}" skill, described at \`skills.${name}\`. Does \`request\` ask to do work that this description says to use the "${name}" skill for, or ask for advice on doing that same work?`,
+      instructions: `Judge only the "${name}" skill, described at \`skills.${name}\`. Does \`request\` ask to do work that this description says to use the "${name}" skill for, or ask for advice on doing that same work?${contextInstruction}`,
       criteria: {
         true: `The request asks to do, learn how to do, or choose a tool for work within the stated scope of "${name}". The requested input, output, or technology matches any scope requirements in its description.`,
         false: `The "${name}" description does not cover the requested work, the request is too vague, or the match is only a shared keyword or generic operation. Work with a different input, output, or technology is not a match if the description requires a specific one.`,
@@ -28,7 +30,7 @@ export function buildRequest(prompt: string, candidates: readonly Candidate[]): 
     };
   }
   const request = prompt.length > 4000 ? `${prompt.slice(0, 2500)}\n[...]\n${prompt.slice(-1500)}` : prompt;
-  return { state: { request, skills }, questions };
+  return { state: { request, skills, ...(context === undefined ? {} : { context }) }, questions };
 }
 
 export function pick(answers: JudgeAnswers, candidates: readonly Candidate[], threshold: number): { ranked: ScoredSkill[]; picked: ScoredSkill[] } {

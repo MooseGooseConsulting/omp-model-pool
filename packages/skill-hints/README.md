@@ -8,7 +8,7 @@ Upgrading? Run `omp plugin uninstall omp-skill-selector`, then link the new path
 
 - `SKILL_HINTS_TIMEOUT_MS` sets the native judge timeout in milliseconds (default: `2000`).
 - `SKILL_HINTS_DEBUG` includes judge error details in the log when set to a nonempty value.
-- The log is at `<agentDir>/skill-hints/hints.log` (normally `~/.omp/agent/skill-hints/hints.log`). When an append would bring it over 1 MiB, it rotates to `hints.log.1`. Prompt entries contain a character count and a truncated SHA-256 hash, not prompt text.
+- The log is at `<agentDir>/skill-hints/hints.log` (normally `~/.omp/agent/skill-hints/hints.log`). When an append would bring it over 1 MiB, it rotates to `hints.log.1`. Judge entries record prompt and digest lengths and a truncated SHA-256 hash of the prompt, not conversation text.
 - To disable the package, run `omp plugin disable omp-skill-hints` and restart OMP.
 
 ## Excluding skills
@@ -36,4 +36,14 @@ Prompts handed to subagents are judged and hinted like your own. To hint only th
 
 ```json
 { "subagents": false }
+```
+
+## What the judge sees
+
+The judge receives your current prompt, the candidate skills' descriptions, and by default a digest of the recent conversation still in context. The digest includes up to two previous user messages (300 characters each), the latest assistant turn's last 12 tool names and intent labels, and the last 400 characters of its final reply. It omits tool arguments, tool results, and thinking, and is capped at 2,500 characters. The judge uses it to understand the current prompt, not to suggest skills for work already finished.
+
+To send only the prompt and skill descriptions, set `context` to `false` in `<agentDir>/skill-hints/config.json`:
+
+```json
+{ "context": false }
 ```
