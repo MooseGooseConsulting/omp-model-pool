@@ -67,6 +67,18 @@ test("subagent hints default to on and can be switched off", t => {
   assert.equal(broken.subagents, true);
 });
 
+test("judge context defaults to on and rejects non-boolean settings", t => {
+  const reader = fixture(t);
+  assert.equal(reader.read().context, true);
+  assert.equal(write(reader, ["tdd"]).context, true);
+  fs.writeFileSync(reader.path, '{"context":false}');
+  assert.equal(reader.read().context, false);
+  fs.writeFileSync(reader.path, '{"context":"false"}');
+  const broken = reader.read();
+  assert.match(broken.error, /context must be true or false/);
+  assert.equal(broken.context, true);
+});
+
 test("the match threshold defaults to 0.8 and can be set alone or with exclusions", t => {
   const reader = fixture(t);
   assert.equal(reader.read().threshold, 0.8);

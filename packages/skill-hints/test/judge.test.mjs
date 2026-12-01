@@ -37,6 +37,32 @@ test("buildRequest preserves the head and tail of long prompts and the full skil
   assert.match(questions.pdf.criteria.false, /not a match if the description requires a specific one/);
 });
 
+test("buildRequest without a digest preserves the prompt-only judge contract", () => {
+  const candidates = [candidate("pdf", "Merge PDFs.")];
+  assert.deepEqual(buildRequest("Merge these PDFs.", candidates), {
+    state: { request: "Merge these PDFs.", skills: Object.assign(Object.create(null), { pdf: "Merge PDFs." }) },
+    questions: Object.assign(Object.create(null), {
+      pdf: {
+        type: "noul",
+        instructions: 'Judge only the "pdf" skill, described at `skills.pdf`. Does `request` ask to do work that this description says to use the "pdf" skill for, or ask for advice on doing that same work?',
+        criteria: {
+          true: 'The request asks to do, learn how to do, or choose a tool for work within the stated scope of "pdf". The requested input, output, or technology matches any scope requirements in its description.',
+          false: 'The "pdf" description does not cover the requested work, the request is too vague, or the match is only a shared keyword or generic operation. Work with a different input, output, or technology is not a match if the description requires a specific one.',
+        },
+      },
+    }),
+  });
+});
+
+test("buildRequest includes the digest as evidence about the current request, not finished work", () => {
+  const context = "User: Find these PDFs.\nAssistant said: Found them. Should I merge them?";
+  const request = buildRequest("Yes, do that.", [candidate("pdf"), candidate("images")], context);
+  assert.equal(request.state.context, context);
+  for (const { instructions } of Object.values(request.questions)) {
+    assert.match(instructions, /Use `context`.*only to understand what `request` refers to.*do not count work that `context` shows is already finished\./);
+  }
+});
+
 test("pick ranks by probability, applies an inclusive threshold, and caps hints at three", () => {
   const candidates = ["low", "boundary", "best", "noAnswer", "third", "second"].map(name => candidate(name));
   const answers = { low: answer(0.499), boundary: answer(0.5), best: answer(0.9), third: answer(0.6), second: answer(0.8) };

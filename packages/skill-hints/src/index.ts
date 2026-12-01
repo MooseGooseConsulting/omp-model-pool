@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createCandidateSource, type Candidate } from "./candidates.js";
 import { buildConfigNotice, createConfigReader, isExcluded, splitCandidates, type ConfigNotice } from "./config.js";
+import { buildDigest } from "./digest.js";
 import { record, type CustomMessage, type ExtensionAPI, type ExtensionContext, type JudgeRequest } from "./host.js";
 import { askJudge, buildRequest, formatScore, hintMessage, invokedSkill, pick, type SpanAttributes } from "./judge.js";
 import { createLog } from "./log.js";
@@ -76,7 +77,7 @@ export default function (pi: ExtensionAPI): void {
     }
     const folders: Record<string, number> = Object.create(null);
     const inContext: string[] = [];
-    const fields = { ...promptInfo, candidates: 0, excluded: 0, folders, inContext };
+    const fields = { ...promptInfo, contextChars: 0, candidates: 0, excluded: 0, folders, inContext };
     const timer = new AbortController();
     let ownPromise: HintPromise | undefined;
     function timeLeft() {
@@ -89,7 +90,8 @@ export default function (pi: ExtensionAPI): void {
       const { kept: catalog, excluded } = splitCandidates(await candidates.list(ctx.cwd), settings);
       fields.excluded = excluded.length;
       timeLeft();
-      const { touches, contextStart } = scanTranscript(ctx.sessionManager.getBranch(), catalog, ctx.cwd);
+      const branch = ctx.sessionManager.getBranch();
+      const { touches, contextStart } = scanTranscript(branch, catalog, ctx.cwd);
       const visible = new Set<string>();
       for (const touch of touches) {
         if (touch.index >= contextStart) visible.add(touch.name);
@@ -105,7 +107,9 @@ export default function (pi: ExtensionAPI): void {
         log(ctx, sessionId, "skip", { reason: "no-candidates", ...promptInfo });
         return;
       }
-      const request = buildRequest(prompt, remaining);
+      const digest = settings.context ? buildDigest(branch, contextStart, prompt) : undefined;
+      fields.contextChars = digest?.length ?? 0;
+      const request = buildRequest(prompt, remaining, digest);
       const { threshold } = settings;
       const key = createHash("sha256").update(JSON.stringify([request.state, remaining.map(skill => skill.ref), threshold])).digest("hex");
       if (memo?.sessionId === sessionId && memo.key === key) {

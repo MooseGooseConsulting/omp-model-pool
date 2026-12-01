@@ -16,8 +16,12 @@ export type SessionEntry = CompactionEntry
   | { type: "message"; id: string; message: SessionMessage }
   | { type: string; id: string };
 
+type TextBlock = { type: "text"; text: string };
+type ToolCallBlock = { type: "toolCall"; id: string; name: string; arguments: unknown; intent?: string };
+
 type SessionMessage =
-  | { role: "assistant"; content: readonly unknown[] }
+  | { role: "user"; content: string | readonly (TextBlock | { type: string })[] }
+  | { role: "assistant"; content: readonly (TextBlock | ToolCallBlock | { type: string })[] }
   | { role: "toolResult"; toolCallId: string; toolName: string; isError?: boolean }
   | { role: string };
 
@@ -62,7 +66,7 @@ export interface Question {
 }
 
 export interface JudgeRequest {
-  state: { request: string; skills: Record<string, string> };
+  state: { request: string; skills: Record<string, string>; context?: string };
   questions: Record<string, Question>;
 }
 
