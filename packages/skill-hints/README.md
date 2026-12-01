@@ -21,3 +21,11 @@ To keep skills out of suggestions, create `<agentDir>/skill-hints/config.json` w
 
 Each pattern matches the whole skill name, case-insensitively. `*` is the only wildcard and matches any run of characters, including none. Edits apply from the next prompt, and the excluded skill names are shown when a session starts.
 You can still invoke excluded skills yourself.
+
+## Match threshold
+
+A skill is suggested when the judge scores it at `0.8` or higher (three skills at most). To change the bar, set `threshold` in the same file to a number above 0 and at most 1:
+
+```json
+{ "threshold": 0.9, "exclude": ["grill-me"] }
+```
