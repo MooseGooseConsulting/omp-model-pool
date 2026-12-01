@@ -24,6 +24,23 @@ function normalizedPath(value: string, cwd: string, platform: NodeJS.Platform) {
 
 const SELECTOR = /(?::(?:raw|-?\d+(?:[-+]\d*)?(?:,-?\d+(?:[-+]\d*)?)*))+$/;
 
+export function externalSkillPath(ref: string, catalog: ReadonlyMap<string, Candidate>): string | undefined {
+  const selector = SELECTOR.exec(ref);
+  const match = /^skill:\/\/([^/\\:]+)(?:\/(.*))?$/.exec(ref.slice(0, selector?.index));
+  const name = match?.[1];
+  if (!match || !name) return;
+  const skill = catalog.get(name);
+  if (!skill || skill.ref.startsWith("skill://")) return;
+  const rest = match[2];
+  if (!rest || rest === "SKILL.md") return skill.filePath + (selector?.[0] ?? ":raw");
+  if (path.isAbsolute(rest)) return;
+  const directory = path.dirname(skill.filePath);
+  const resolved = path.resolve(directory, rest);
+  const relative = path.relative(directory, resolved);
+  if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return;
+  return resolved + (selector?.[0] ?? "");
+}
+
 export function skillBody(value: unknown, files: ReadonlyMap<string, string>, cwd: string, platform: NodeJS.Platform = process.platform): string | undefined {
   if (typeof value !== "string") return;
   const body = value.replace(SELECTOR, "");

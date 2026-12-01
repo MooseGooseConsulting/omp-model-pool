@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import * as path from "node:path";
 import test from "node:test";
-import { buildRequest, hintMessage, invokedSkill, pick } from "../dist/judge.js";
+import { buildRequest, hintMessage, invokedSkill, pick, shortenDescription } from "../dist/judge.js";
 
 function candidate(name, description = `Instructions for ${name}`) {
   return { name, description, filePath: `/skills/${name}/SKILL.md`, ref: `skill://${name}` };
@@ -46,11 +47,32 @@ test("pick ranks by probability, applies an inclusive threshold, and caps hints 
   assert.deepEqual(names(pick({ low: answers.low, boundary: answers.boundary }, candidates).picked), ["boundary"]);
 });
 
-test("hint includes the full description and the exact load reference", () => {
-  const description = `${"A detailed explanation. ".repeat(30)}Final usage condition.`;
-  const skill = candidate("pdf", description);
-  const { message } = hintMessage([{ skill, p: 0.875 }]);
-  assert.ok(message.content.includes(`${description}\n  Load with: read skill://pdf`));
-  assert.deepEqual(message.details.skills, [{ name: "pdf", ref: "skill://pdf", p: 0.88 }]);
+test("shortenDescription keeps the first sentence and normalizes whitespace", () => {
+  assert.equal(shortenDescription("  Read\tSKILL.md and\n  follow it! More details."), "Read SKILL.md and follow it!");
+  assert.equal(shortenDescription("Edit PDFs? Try this skill."), "Edit PDFs?");
+  assert.equal(shortenDescription("Merge  PDFs\n quickly"), "Merge PDFs quickly");
+});
+
+test("shortenDescription truncates a long first sentence at the last word boundary", () => {
+  const prefix = "word ".repeat(31).trimEnd();
+  assert.equal(shortenDescription(`${prefix} longer. The second sentence.`), `${prefix}…`);
+  const atBoundary = "abcd ".repeat(32).trimEnd();
+  assert.equal(shortenDescription(`${atBoundary} longer.`), `${atBoundary}…`);
+});
+
+test("hint uses short references for both loaded and external skills without changing details", () => {
+  const pdf = candidate("pdf", "Merge PDFs. More details.");
+  const filePath = path.resolve("external", "images", "SKILL.md");
+  const external = { name: "images", description: "Edit images.", filePath, ref: `${filePath}:raw` };
+  const { message } = hintMessage([{ skill: pdf, p: 0.875 }, { skill: external, p: 0.75 }]);
+  assert.equal(message.content, [
+    "Skill hints: possibly relevant, not loaded. Read one if it fits; otherwise ignore.",
+    "- pdf (read skill://pdf): Merge PDFs.",
+    "- images (read skill://images): Edit images.",
+  ].join("\n"));
+  assert.deepEqual(message.details.skills, [
+    { name: "pdf", ref: "skill://pdf", p: 0.88 },
+    { name: "images", ref: `${filePath}:raw`, p: 0.75 },
+  ]);
   assert.equal(hintMessage([]), undefined);
 });

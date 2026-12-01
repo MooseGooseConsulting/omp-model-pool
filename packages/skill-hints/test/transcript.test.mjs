@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as path from "node:path";
 import test from "node:test";
-import { lostSkills, scanTranscript, skillBody, skillFiles } from "../dist/transcript.js";
+import { externalSkillPath, lostSkills, scanTranscript, skillBody, skillFiles } from "../dist/transcript.js";
 
 const cwd = process.cwd();
 
@@ -9,6 +9,25 @@ const catalog = new Map([
   ["pdf", { name: "pdf", description: "Merge PDFs", filePath: "~/Skills/PDF/SKILL.md", ref: "skill://pdf" }],
   ["images", { name: "images", description: "Edit images", filePath: "C:\\Skills\\Images\\SKILL.md", ref: "skill://images" }],
 ]);
+
+test("externalSkillPath redirects external skill reads and preserves selectors", () => {
+  const directory = path.resolve(cwd, "skills", "external");
+  const filePath = path.join(directory, "SKILL.md");
+  const external = { name: "external", description: "External instructions", filePath, ref: `${filePath}:raw` };
+  const skills = new Map(catalog).set("external", external);
+  assert.equal(externalSkillPath("skill://external", skills), `${filePath}:raw`);
+  assert.equal(externalSkillPath("skill://external:raw:1-40", skills), `${filePath}:raw:1-40`);
+  assert.equal(externalSkillPath("skill://external:5-16,960-973", skills), `${filePath}:5-16,960-973`);
+  assert.equal(externalSkillPath("skill://external/SKILL.md", skills), `${filePath}:raw`);
+  const guide = path.join(directory, "references", "guide.md");
+  assert.equal(externalSkillPath("skill://external/references/guide.md", skills), guide);
+  assert.equal(externalSkillPath("skill://external/references/guide.md:1-4", skills), `${guide}:1-4`);
+  assert.equal(externalSkillPath("skill://external/../external-other/guide.md", skills), undefined);
+  assert.equal(externalSkillPath(`skill://external/${guide}`, skills), undefined);
+  assert.equal(externalSkillPath("skill://pdf/SKILL.md:raw", skills), undefined);
+  assert.equal(externalSkillPath("skill://unknown", skills), undefined);
+  assert.equal(externalSkillPath("skill://namespace/external", skills), undefined);
+});
 
 function readCall(id, path) {
   return { type: "message", id, message: { role: "assistant", content: [{ type: "toolCall", id, name: "read", arguments: { path } }] } };

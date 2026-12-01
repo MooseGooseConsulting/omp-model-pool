@@ -39,15 +39,24 @@ export function pick(answers: JudgeAnswers, candidates: readonly Candidate[]): {
   return { ranked, picked };
 }
 
+export function shortenDescription(description: string): string {
+  const text = description.trim().replace(/\s+/g, " ");
+  const end = text.search(/[.!?](?= |$)/);
+  const sentence = end === -1 ? text : text.slice(0, end + 1);
+  if (sentence.length <= 160) return sentence;
+  const boundary = sentence.lastIndexOf(" ", 159);
+  return `${sentence.slice(0, boundary === -1 ? 159 : boundary)}…`;
+}
+
 export function hintMessage(picked: readonly ScoredSkill[]): { message: CustomMessage } | undefined {
   if (!picked.length) return;
-  const intro = "Skill hints: these skills look relevant to the request above. Each is a set of instructions for one kind of task, and none of them is loaded yet. If one fits what you are about to do, read it before you start; otherwise ignore this note.";
-  const blocks = picked.map(({ skill }) => `- ${skill.name}: ${skill.description.trim().replace(/\s+/g, " ")}\n  Load with: read ${skill.ref}`);
+  const intro = "Skill hints: possibly relevant, not loaded. Read one if it fits; otherwise ignore.";
+  const blocks = picked.map(({ skill }) => `- ${skill.name} (read skill://${skill.name}): ${shortenDescription(skill.description)}`);
   return { message: {
     customType: "skill-hint",
     display: true,
     attribution: "agent",
-    content: `${intro}\n\n${blocks.join("\n")}`,
+    content: `${intro}\n${blocks.join("\n")}`,
     details: { skills: picked.map(({ skill: { name, ref }, p }) => ({ name, ref, p: Math.round(p * 100) / 100 })) },
   } };
 }
