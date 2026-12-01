@@ -51,10 +51,14 @@ export function shortenDescription(description: string): string {
   return `${sentence.slice(0, boundary === -1 ? 159 : boundary)}…`;
 }
 
+export function formatScore(p: number): string {
+  return (Math.round(p * 100) / 100).toFixed(2);
+}
+
 export function hintMessage(picked: readonly ScoredSkill[]): { message: CustomMessage } | undefined {
   if (!picked.length) return;
   const intro = "Skill hints: possibly relevant (match 0-1), not loaded. Read one if it fits; otherwise ignore.";
-  const blocks = picked.map(({ skill, p }) => `- ${skill.name} (match ${(Math.round(p * 100) / 100).toFixed(2)}; read skill://${skill.name}): ${shortenDescription(skill.description)}`);
+  const blocks = picked.map(({ skill, p }) => `- ${skill.name} (match ${formatScore(p)}; read skill://${skill.name}): ${shortenDescription(skill.description)}`);
   return { message: {
     customType: "skill-hint",
     display: true,
@@ -76,6 +80,7 @@ export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request:
   checkDeadline();
   const { resolveJudge, journalJudgmentUsage } = await (judgment ??= import("@oh-my-pi/pi-coding-agent/judgment") as Promise<JudgmentModule>);
   checkDeadline();
+  let attempts = 0;
   const judge = resolveJudge({
     settings: pi.pi.settings,
     registry: ctx.modelRegistry,
@@ -88,8 +93,10 @@ export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request:
       agent: { id: ctx.agent.id, name: ctx.agent.name },
       // The host awaits this hook before it ends the span: the one point where the scores can be attached to it.
       onChatUsage: async ({ span }) => {
+        // A failed attempt followed by a fallback reports twice; only the last span is the one that produced the scores.
+        const attempt = ++attempts;
         const attributes = await Promise.race([outcome, delay(500, undefined, { ref: false })]);
-        if (attributes) for (const [key, value] of Object.entries(attributes)) span.setAttribute(key, value);
+        if (attributes && attempt === attempts) for (const [key, value] of Object.entries(attributes)) span.setAttribute(key, value);
       },
     },
   });

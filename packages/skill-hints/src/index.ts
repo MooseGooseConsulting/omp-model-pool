@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createCandidateSource, type Candidate } from "./candidates.js";
 import { buildConfigNotice, createConfigReader, isExcluded, splitCandidates, type ConfigNotice } from "./config.js";
 import { record, type CustomMessage, type ExtensionAPI, type ExtensionContext, type JudgeRequest } from "./host.js";
-import { askJudge, buildRequest, hintMessage, invokedSkill, pick, THRESHOLD, type SpanAttributes } from "./judge.js";
+import { askJudge, buildRequest, formatScore, hintMessage, invokedSkill, pick, THRESHOLD, type SpanAttributes } from "./judge.js";
 import { createLog } from "./log.js";
 import { externalSkillPath, lostSkills, scanTranscript, skillBody, skillFiles } from "./transcript.js";
 
@@ -137,7 +137,7 @@ export default function (pi: ExtensionAPI): void {
         "skill_hints.threshold": THRESHOLD,
         "skill_hints.candidates": remaining.length,
         "skill_hints.hinted": picked.map(({ skill }) => skill.name),
-        "skill_hints.scores": ranked.slice(0, 5).map(({ skill, p }) => `${skill.name}=${p.toFixed(2)}`),
+        "skill_hints.scores": ranked.slice(0, 5).map(({ skill, p }) => `${skill.name}=${formatScore(p)}`),
       });
       const hint = hintMessage(picked);
       timeLeft();
