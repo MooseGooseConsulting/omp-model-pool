@@ -45,8 +45,9 @@ const DESCRIPTION_LIMIT = 300;
 export function shortenDescription(description: string): string {
   const text = description.trim().replace(/\s+/g, " ");
   if (text.length <= DESCRIPTION_LIMIT) return text;
+  // Text with few spaces (Chinese, Japanese) would lose most of the limit to a far-back word boundary.
   const boundary = text.lastIndexOf(" ", DESCRIPTION_LIMIT - 1);
-  return `${text.slice(0, boundary === -1 ? DESCRIPTION_LIMIT - 1 : boundary)}…`;
+  return `${text.slice(0, boundary < DESCRIPTION_LIMIT - 60 ? DESCRIPTION_LIMIT - 1 : boundary)}…`;
 }
 
 export function formatScore(p: number): string {

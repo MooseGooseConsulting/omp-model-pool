@@ -183,7 +183,9 @@ export default function (pi: ExtensionAPI): void {
     const { gone, stillInContext, unreadHints: unreadAll } = lostSkills(scan, entry.firstKeptEntryId, entry.id);
     // A skill excluded after it was suggested must not be suggested again; one already read still gets its reminder.
     const settings = config.read();
-    const unreadHints = unreadAll.filter(name => !isExcluded(settings, name));
+    // With subagent hints off, a subagent is not reminded of suggestions either; skills it read still are.
+    const suggestable = ctx.agent.kind === "main" || settings.subagents;
+    const unreadHints = suggestable ? unreadAll.filter(name => !isExcluded(settings, name)) : [];
     if (!gone.length && !unreadHints.length) return;
     function describe(name: string, state: "read" | "suggested") {
       return { name, ref: catalog.get(name)?.ref ?? scan.refs.get(name) ?? `skill://${name}`, state };
