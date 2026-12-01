@@ -60,6 +60,10 @@ export default function (pi: ExtensionAPI): void {
     const prompt = event.prompt.trim();
     const sessionId = ctx.sessionManager.getSessionId();
     const promptInfo = promptFields(prompt);
+    if (ctx.agent.kind !== "main" && !config.read().subagents) {
+      log(ctx, sessionId, "skip", { reason: "subagent", ...promptInfo });
+      return;
+    }
     const name = invokedSkill(prompt);
     if (name !== undefined) {
       log(ctx, sessionId, "skip", { reason: "skill-invocation", name, ...promptInfo });

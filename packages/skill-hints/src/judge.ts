@@ -40,13 +40,13 @@ export function pick(answers: JudgeAnswers, candidates: readonly Candidate[], th
   return { ranked, picked };
 }
 
+const DESCRIPTION_LIMIT = 300;
+
 export function shortenDescription(description: string): string {
   const text = description.trim().replace(/\s+/g, " ");
-  const end = text.search(/[.!?](?= |$)|[。！？]/);
-  const sentence = end === -1 ? text : text.slice(0, end + 1);
-  if (sentence.length <= 160) return sentence;
-  const boundary = sentence.lastIndexOf(" ", 159);
-  return `${sentence.slice(0, boundary === -1 ? 159 : boundary)}…`;
+  if (text.length <= DESCRIPTION_LIMIT) return text;
+  const boundary = text.lastIndexOf(" ", DESCRIPTION_LIMIT - 1);
+  return `${text.slice(0, boundary === -1 ? DESCRIPTION_LIMIT - 1 : boundary)}…`;
 }
 
 export function formatScore(p: number): string {

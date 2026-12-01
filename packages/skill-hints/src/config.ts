@@ -12,6 +12,8 @@ export interface ExclusionConfig {
   readonly matchers: readonly Matcher[];
   /** Lowest match score (0-1) that produces a hint. */
   readonly threshold: number;
+  /** Whether prompts handed to subagents are judged and hinted. */
+  readonly subagents: boolean;
   readonly error?: string;
 }
 
@@ -20,7 +22,7 @@ export interface ConfigNotice {
   level: "info" | "warning";
 }
 
-const emptyConfig: ExclusionConfig = { exclude: [], matchers: [], threshold: DEFAULT_THRESHOLD };
+const emptyConfig: ExclusionConfig = { exclude: [], matchers: [], threshold: DEFAULT_THRESHOLD, subagents: true };
 
 function compile(pattern: string): Matcher {
   const [prefix = "", ...parts] = pattern.toLowerCase().split("*");
@@ -48,12 +50,13 @@ function parse(text: string): ExclusionConfig {
   const value: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
   const object = record(value);
   if (!object || Array.isArray(value)) throw new Error("expected an object");
-  const { exclude = [], threshold = DEFAULT_THRESHOLD } = object;
+  const { exclude = [], threshold = DEFAULT_THRESHOLD, subagents = true } = object;
   if (typeof threshold !== "number" || !(threshold > 0 && threshold <= 1)) throw new Error("threshold must be a number above 0 and at most 1");
+  if (typeof subagents !== "boolean") throw new Error("subagents must be true or false");
   if (!Array.isArray(exclude) || !exclude.every((entry: unknown): entry is string => typeof entry === "string" && entry.length > 0)) {
     throw new Error("exclude must be an array of non-empty strings");
   }
-  return { exclude, matchers: exclude.map(compile), threshold };
+  return { exclude, matchers: exclude.map(compile), threshold, subagents };
 }
 
 export function createConfigReader(agentDir: string): { path: string; read(): ExclusionConfig } {

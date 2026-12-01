@@ -1,6 +1,6 @@
 # OMP Skill Hints
 
-Suggests up to three relevant skills for a prompt without loading them, using the first sentence of each description (up to 160 characters). Hints name every skill as `skill://<name>`, and the extension redirects that read to the file for skills OMP has not loaded itself. After compaction, it reminds the agent about skills whose instructions or unread suggestions fell out of context.
+Suggests up to three relevant skills for a prompt without loading them, showing each description up to 300 characters. Hints name every skill as `skill://<name>`, and the extension redirects that read to the file for skills OMP has not loaded itself. After compaction, it reminds the agent about skills whose instructions or unread suggestions fell out of context.
 
 From the repository root, run `omp plugin link ./packages/skill-hints`, then start a new OMP session. If you already installed the standalone extension, disable that copy before linking this package to avoid duplicate hints.
 
@@ -28,4 +28,12 @@ A skill is suggested when the judge scores it at `0.8` or higher (three skills a
 
 ```json
 { "threshold": 0.9, "exclude": ["grill-me"] }
+```
+
+## Subagents
+
+Prompts handed to subagents are judged and hinted like your own. To hint only the main chat, set `subagents` to `false` in the same file:
+
+```json
+{ "subagents": false }
 ```
