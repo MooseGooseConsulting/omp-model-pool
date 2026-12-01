@@ -51,6 +51,7 @@ test("shortenDescription keeps the first sentence and normalizes whitespace", ()
   assert.equal(shortenDescription("  Read\tSKILL.md and\n  follow it! More details."), "Read SKILL.md and follow it!");
   assert.equal(shortenDescription("Edit PDFs? Try this skill."), "Edit PDFs?");
   assert.equal(shortenDescription("Merge  PDFs\n quickly"), "Merge PDFs quickly");
+  assert.equal(shortenDescription("合并PDF文件。更多说明。"), "合并PDF文件。");
 });
 
 test("shortenDescription truncates a long first sentence at the last word boundary", () => {

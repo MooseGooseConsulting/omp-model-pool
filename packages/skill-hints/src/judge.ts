@@ -41,7 +41,7 @@ export function pick(answers: JudgeAnswers, candidates: readonly Candidate[]): {
 
 export function shortenDescription(description: string): string {
   const text = description.trim().replace(/\s+/g, " ");
-  const end = text.search(/[.!?](?= |$)/);
+  const end = text.search(/[.!?](?= |$)|[。！？]/);
   const sentence = end === -1 ? text : text.slice(0, end + 1);
   if (sentence.length <= 160) return sentence;
   const boundary = sentence.lastIndexOf(" ", 159);

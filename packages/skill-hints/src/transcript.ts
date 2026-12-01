@@ -31,8 +31,13 @@ export function externalSkillPath(ref: string, catalog: ReadonlyMap<string, Cand
   if (!match || !name) return;
   const skill = catalog.get(name);
   if (!skill || skill.ref.startsWith("skill://")) return;
-  const rest = match[2];
+  let rest = match[2];
   if (!rest || rest === "SKILL.md") return skill.filePath + (selector?.[0] ?? ":raw");
+  // `skill://docs/pdf` may name a loaded skill that OMP namespaced as `docs/pdf`; that one is OMP's to resolve.
+  if (catalog.has(`${name}/${rest.split("/")[0]}`)) return;
+  try {
+    rest = decodeURIComponent(rest);
+  } catch { /* Not percent-encoded; use it as written. */ }
   if (path.isAbsolute(rest)) return;
   const directory = path.dirname(skill.filePath);
   const resolved = path.resolve(directory, rest);

@@ -24,6 +24,9 @@ test("externalSkillPath redirects external skill reads and preserves selectors",
   assert.equal(externalSkillPath("skill://external/references/guide.md:1-4", skills), `${guide}:1-4`);
   assert.equal(externalSkillPath("skill://external/../external-other/guide.md", skills), undefined);
   assert.equal(externalSkillPath(`skill://external/${guide}`, skills), undefined);
+  assert.equal(externalSkillPath("skill://external/quick%20start.md", skills), path.join(directory, "quick start.md"));
+  const namespaced = new Map(skills).set("external/pdf", { ...external, name: "external/pdf", ref: "skill://external/pdf" });
+  assert.equal(externalSkillPath("skill://external/pdf", namespaced), undefined);
   assert.equal(externalSkillPath("skill://pdf/SKILL.md:raw", skills), undefined);
   assert.equal(externalSkillPath("skill://unknown", skills), undefined);
   assert.equal(externalSkillPath("skill://namespace/external", skills), undefined);

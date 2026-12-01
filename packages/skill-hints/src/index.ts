@@ -174,7 +174,8 @@ export default function (pi: ExtensionAPI): void {
     }
     const read = gone.map(name => describe(name, "read"));
     const suggested = unreadHints.map(name => describe(name, "suggested"));
-    const references = (skills: typeof read) => skills.map(({ name }) => `${name} (read skill://${name})`).join(", ");
+    // A skill missing from this scan cannot be redirected, so it keeps the path it was suggested with.
+    const references = (skills: typeof read) => skills.map(({ name, ref }) => `${name} (read ${catalog.has(name) ? `skill://${name}` : ref})`).join(", ");
     const content = [];
     if (read.length) {
       content.push(`Skill hints: compaction dropped the instructions of skills read earlier: ${references(read)}. Re-read one if the work still depends on it.`);
@@ -200,9 +201,17 @@ export default function (pi: ExtensionAPI): void {
     try {
       if (event.toolName !== "read") return;
       const ref = event.input.path;
-      if (typeof ref !== "string" || !ref.startsWith("skill://")) return;
-      const resolved = externalSkillPath(ref, await candidates.list(ctx.cwd));
-      if (resolved !== undefined) return { input: { ...event.input, path: resolved } };
+      if (typeof ref !== "string" || !ref.includes("skill://")) return;
+      const catalog = await candidates.list(ctx.cwd);
+      let redirected = false;
+      // `read` takes several paths joined by ";".
+      const parts = ref.split(";").map(part => {
+        const resolved = externalSkillPath(part.trim(), catalog);
+        if (resolved === undefined) return part;
+        redirected = true;
+        return resolved;
+      });
+      if (redirected) return { input: { ...event.input, path: parts.join(";") } };
     } catch {
       return;
     }
