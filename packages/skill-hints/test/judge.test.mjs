@@ -48,18 +48,16 @@ test("pick ranks by probability, applies an inclusive threshold, and caps hints 
   assert.deepEqual(names(pick(answers, candidates, 0.8).picked), ["best", "second"]);
 });
 
-test("shortenDescription keeps the first sentence and normalizes whitespace", () => {
-  assert.equal(shortenDescription("  Read\tSKILL.md and\n  follow it! More details."), "Read SKILL.md and follow it!");
-  assert.equal(shortenDescription("Edit PDFs? Try this skill."), "Edit PDFs?");
+test("shortenDescription keeps a short description whole and normalizes whitespace", () => {
+  assert.equal(shortenDescription("  Read\tSKILL.md and\n  follow it! More details."), "Read SKILL.md and follow it! More details.");
   assert.equal(shortenDescription("Merge  PDFs\n quickly"), "Merge PDFs quickly");
-  assert.equal(shortenDescription("合并PDF文件。更多说明。"), "合并PDF文件。");
 });
 
-test("shortenDescription truncates a long first sentence at the last word boundary", () => {
-  const prefix = "word ".repeat(31).trimEnd();
+test("shortenDescription cuts a long description at the last word boundary within 300 characters", () => {
+  const prefix = "word ".repeat(59).trimEnd();
+  assert.equal(prefix.length, 294);
   assert.equal(shortenDescription(`${prefix} longer. The second sentence.`), `${prefix}…`);
-  const atBoundary = "abcd ".repeat(32).trimEnd();
-  assert.equal(shortenDescription(`${atBoundary} longer.`), `${atBoundary}…`);
+  assert.equal(shortenDescription("x".repeat(400)), `${"x".repeat(299)}…`);
 });
 
 test("hint uses short references for both loaded and external skills without changing details", () => {
@@ -69,7 +67,7 @@ test("hint uses short references for both loaded and external skills without cha
   const { message } = hintMessage([{ skill: pdf, p: 0.875 }, { skill: external, p: 0.75 }]);
   assert.equal(message.content, [
     "Skill hints: possibly relevant (match 0-1), not loaded. Read one if it fits; otherwise ignore.",
-    "- pdf (match 0.88; read skill://pdf): Merge PDFs.",
+    "- pdf (match 0.88; read skill://pdf): Merge PDFs. More details.",
     "- images (match 0.75; read skill://images): Edit images.",
   ].join("\n"));
   assert.deepEqual(message.details.skills, [

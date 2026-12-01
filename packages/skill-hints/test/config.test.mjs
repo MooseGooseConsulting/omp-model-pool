@@ -56,6 +56,17 @@ test("invalid config produces an error but excludes nothing", t => {
   }
 });
 
+test("subagent hints default to on and can be switched off", t => {
+  const reader = fixture(t);
+  assert.equal(reader.read().subagents, true);
+  fs.writeFileSync(reader.path, '{"subagents":false}');
+  assert.equal(reader.read().subagents, false);
+  fs.writeFileSync(reader.path, '{"subagents":"no"}');
+  const broken = reader.read();
+  assert.ok(broken.error);
+  assert.equal(broken.subagents, true);
+});
+
 test("the match threshold defaults to 0.8 and can be set alone or with exclusions", t => {
   const reader = fixture(t);
   assert.equal(reader.read().threshold, 0.8);
