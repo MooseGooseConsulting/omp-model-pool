@@ -7,8 +7,8 @@ From the repository root, run `omp plugin link ./packages/skill-hints`, then sta
 Upgrading? Run `omp plugin uninstall omp-skill-selector`, then link the new path.
 
 - `SKILL_HINTS_TIMEOUT_MS` sets the native judge timeout in milliseconds (default: `2000`).
-- `SKILL_HINTS_DEBUG` includes judge error details in the log when set to a nonempty value.
-- The log is at `<agentDir>/skill-hints/hints.log` (normally `~/.omp/agent/skill-hints/hints.log`). When an append would bring it over 1 MiB, it rotates to `hints.log.1`. Judge entries record prompt and digest lengths and a truncated SHA-256 hash of the prompt, not conversation text.
+- `SKILL_HINTS_DEBUG` adds up to 300 characters of the judge's error message to failure lines in the log when set to a nonempty value. A provider error can quote the request, so with this on the log may contain parts of the prompt or the conversation digest. Leave it unset unless you are debugging.
+- The log is at `<agentDir>/skill-hints/hints.log` (normally `~/.omp/agent/skill-hints/hints.log`). When an append would bring it over 1 MiB, it rotates to `hints.log.1`. Judge entries record prompt and digest lengths and a truncated SHA-256 hash of the prompt, not conversation text, except as noted for `SKILL_HINTS_DEBUG`.
 - To disable the package, run `omp plugin disable omp-skill-hints` and restart OMP.
 
 ## Excluding skills
