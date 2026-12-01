@@ -102,13 +102,14 @@ export default function (pi: ExtensionAPI): void {
         return;
       }
       const request = buildRequest(prompt, remaining);
-      const key = createHash("sha256").update(JSON.stringify([request.state, remaining.map(skill => skill.ref)])).digest("hex");
+      const { threshold } = settings;
+      const key = createHash("sha256").update(JSON.stringify([request.state, remaining.map(skill => skill.ref), threshold])).digest("hex");
       if (memo?.sessionId === sessionId && memo.key === key) {
         const hint = await memo.promise;
         timeLeft();
         return hint;
       }
-      ownPromise = judgeHint(remaining, request).catch(error => {
+      ownPromise = judgeHint(remaining, request, threshold).catch(error => {
         evictOwnAttempt();
         throw error;
       });
@@ -118,7 +119,7 @@ export default function (pi: ExtensionAPI): void {
     function evictOwnAttempt() {
       if (ownPromise && memo?.promise === ownPromise) memo = undefined;
     }
-    async function judgeHint(remaining: Candidate[], request: JudgeRequest) {
+    async function judgeHint(remaining: Candidate[], request: JudgeRequest, threshold: number) {
       for (const skill of remaining) {
         const root = path.dirname(path.dirname(skill.filePath));
         folders[root] = (folders[root] ?? 0) + 1;
@@ -132,7 +133,6 @@ export default function (pi: ExtensionAPI): void {
       });
       const result = await askJudge(pi, ctx, request, timeoutMs, outcome);
       timeLeft();
-      const { threshold } = config.read();
       const { ranked, picked } = pick(result.answers, remaining, threshold);
       reportOutcome({
         "skill_hints.threshold": threshold,

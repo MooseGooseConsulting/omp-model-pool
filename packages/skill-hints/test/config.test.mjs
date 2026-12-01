@@ -56,6 +56,24 @@ test("invalid config produces an error but excludes nothing", t => {
   }
 });
 
+test("the match threshold defaults to 0.8 and can be set alone or with exclusions", t => {
+  const reader = fixture(t);
+  assert.equal(reader.read().threshold, 0.8);
+  fs.writeFileSync(reader.path, '{"threshold":1}');
+  assert.equal(reader.read().threshold, 1);
+  fs.writeFileSync(reader.path, '{"threshold":0.65,"exclude":["tdd"]}');
+  const config = reader.read();
+  assert.equal(config.threshold, 0.65);
+  assert.deepEqual(splitCandidates(catalog("tdd", "pdf"), config).excluded, ["tdd"]);
+  assert.equal(write(reader, ["tdd"]).threshold, 0.8);
+  for (const invalid of ['{"threshold":0}', '{"threshold":1.1}', '{"threshold":null}', '{"threshold":"0.9"}']) {
+    fs.writeFileSync(reader.path, invalid);
+    const broken = reader.read();
+    assert.ok(broken.error, invalid);
+    assert.equal(broken.threshold, 0.8, invalid);
+  }
+});
+
 test("an edited exclusion list takes effect on the next read", t => {
   const reader = fixture(t);
   const skills = catalog("tdd", "grill-me");
