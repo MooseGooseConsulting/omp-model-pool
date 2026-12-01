@@ -67,9 +67,9 @@ test("hint uses short references for both loaded and external skills without cha
   const external = { name: "images", description: "Edit images.", filePath, ref: `${filePath}:raw` };
   const { message } = hintMessage([{ skill: pdf, p: 0.875 }, { skill: external, p: 0.75 }]);
   assert.equal(message.content, [
-    "Skill hints: possibly relevant, not loaded. Read one if it fits; otherwise ignore.",
-    "- pdf (read skill://pdf): Merge PDFs.",
-    "- images (read skill://images): Edit images.",
+    "Skill hints: possibly relevant (match 0-1), not loaded. Read one if it fits; otherwise ignore.",
+    "- pdf (match 0.88; read skill://pdf): Merge PDFs.",
+    "- images (match 0.75; read skill://images): Edit images.",
   ].join("\n"));
   assert.deepEqual(message.details.skills, [
     { name: "pdf", ref: "skill://pdf", p: 0.88 },

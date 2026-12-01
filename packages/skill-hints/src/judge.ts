@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { Candidate } from "./candidates.js";
 import type { CustomMessage, ExtensionAPI, ExtensionContext, JudgeAnswers, JudgeRequest, JudgeResult, JudgmentModule, Question } from "./host.js";
 
@@ -30,12 +31,14 @@ export function buildRequest(prompt: string, candidates: readonly Candidate[]): 
   return { state: { request, skills }, questions };
 }
 
+export const THRESHOLD = 0.5;
+
 export function pick(answers: JudgeAnswers, candidates: readonly Candidate[]): { ranked: ScoredSkill[]; picked: ScoredSkill[] } {
   const ranked = candidates.flatMap(skill => {
     const answer = answers[skill.name];
     return answer?.type === "noul" ? [{ skill, p: answer.noul }] : [];
   }).sort((a, b) => b.p - a.p);
-  const picked = ranked.filter(({ p }) => p >= 0.5).slice(0, 3);
+  const picked = ranked.filter(({ p }) => p >= THRESHOLD).slice(0, 3);
   return { ranked, picked };
 }
 
@@ -48,10 +51,14 @@ export function shortenDescription(description: string): string {
   return `${sentence.slice(0, boundary === -1 ? 159 : boundary)}…`;
 }
 
+export function formatScore(p: number): string {
+  return (Math.round(p * 100) / 100).toFixed(2);
+}
+
 export function hintMessage(picked: readonly ScoredSkill[]): { message: CustomMessage } | undefined {
   if (!picked.length) return;
-  const intro = "Skill hints: possibly relevant, not loaded. Read one if it fits; otherwise ignore.";
-  const blocks = picked.map(({ skill }) => `- ${skill.name} (read skill://${skill.name}): ${shortenDescription(skill.description)}`);
+  const intro = "Skill hints: possibly relevant (match 0-1), not loaded. Read one if it fits; otherwise ignore.";
+  const blocks = picked.map(({ skill, p }) => `- ${skill.name} (match ${formatScore(p)}; read skill://${skill.name}): ${shortenDescription(skill.description)}`);
   return { message: {
     customType: "skill-hint",
     display: true,
@@ -61,7 +68,9 @@ export function hintMessage(picked: readonly ScoredSkill[]): { message: CustomMe
   } };
 }
 
-export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request: JudgeRequest, timeoutMs: number): Promise<JudgeResult> {
+export type SpanAttributes = Record<string, string | number | string[]>;
+
+export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request: JudgeRequest, timeoutMs: number, outcome: Promise<SpanAttributes>): Promise<JudgeResult> {
   const deadline = performance.now() + timeoutMs;
   const signal = AbortSignal.timeout(timeoutMs);
   const checkDeadline = () => {
@@ -71,6 +80,7 @@ export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request:
   checkDeadline();
   const { resolveJudge, journalJudgmentUsage } = await (judgment ??= import("@oh-my-pi/pi-coding-agent/judgment") as Promise<JudgmentModule>);
   checkDeadline();
+  let attempts = 0;
   const judge = resolveJudge({
     settings: pi.pi.settings,
     registry: ctx.modelRegistry,
@@ -78,6 +88,17 @@ export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request:
     sessionId: ctx.sessionManager.getSessionId(),
     purpose: "skill-hints",
     onUsage: journalJudgmentUsage(ctx.sessionManager),
+    // Without this the host emits no `judgment` span, so the call is missing from exported traces.
+    telemetry: {
+      agent: { id: ctx.agent.id, name: ctx.agent.name },
+      // The host awaits this hook before it ends the span: the one point where the scores can be attached to it.
+      onChatUsage: async ({ span }) => {
+        // A failed attempt followed by a fallback reports twice; only the last span is the one that produced the scores.
+        const attempt = ++attempts;
+        const attributes = await Promise.race([outcome, delay(500, undefined, { ref: false })]);
+        if (attributes && attempt === attempts) for (const [key, value] of Object.entries(attributes)) span.setAttribute(key, value);
+      },
+    },
   });
   return judge.withCandidate((candidate, kind) => {
     checkDeadline();

@@ -85,6 +85,10 @@ export interface JudgmentModule {
     sessionId: string;
     purpose: string;
     onUsage: ReturnType<JudgmentModule["journalJudgmentUsage"]>;
+    telemetry?: {
+      agent?: { id: string; name: string };
+      onChatUsage?: (event: { span: { setAttribute(key: string, value: string | number | string[]): unknown } }) => Promise<void>;
+    };
   }): {
     withCandidate(
       run: (candidate: { judge(request: JudgeRequest, options: JudgeOptions): Promise<JudgeResult> }, kind: string) => Promise<JudgeResult>,
