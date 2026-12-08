@@ -184,20 +184,39 @@ model's.
 
 The extension registers one user command, `/model-pool`. With no argument it
 opens a menu: **Switch Current Model**, **Edit Role Pools**, **Status**,
-**Doctor**, and **Help**. It also accepts the arguments `pick`, `edit [role]`,
-`status`, `doctor`, and `help`; unknown arguments print usage and change
-nothing.
+**Doctor**, and **Help**. It also accepts the interactive arguments `pick`,
+`edit [role]`, `status`, `doctor`, and `help`, plus non-interactive
+agent-automation subcommands (`add <role> <selector>`,
+`set <role> <selector...>`, `remove <role> <index>`,
+`move <role> <from> <to>`, and `delete <role>`); unknown arguments or wrong
+argument counts print usage and change nothing. The agent-automation
+subcommands are kept out of the interactive menu, documented in
+`/model-pool help`, validate selectors against authenticated models (rejecting
+invalid thinking suffixes and selector collisions), and save transactionally
+when a file is authoritative.
 
 `pick` switches the active model of the **main** session only. It requires an
-interactive session, refuses while the session is busy, re-verifies
-authenticated membership immediately before applying, and reports success only
-after the host confirms the new active model. It never touches pools or
-counters and never switches a child session's model.
+interactive session, refuses while the session is busy, lists only
+authenticated models allowed by `enabledModels` in `<agentDir>/config.yml`
+(and `<cwd>/.omp/config.yml` when present) and compatible with chat roles
+(hiding embedding, image, and speech models) — matching OMP's `/model` picker
+with no upfront filter-text prompt. It re-verifies authenticated membership
+immediately before applying and reports success only after the host confirms
+the new active model. It never touches pools or counters and never switches a
+child session's model.
 
-`edit` opens the role-pool editor for an existing or new bare role name. Each
-accepted edit is saved as its own transaction when a file is authoritative;
-runtime-only sources are edited in memory only. Removing the last entry of a
-role deletes the pool after confirmation.
+`edit` opens the role-pool editor, pre-populating the role picker from
+`config.yml` `modelRoles`, existing pools, and built-in OMP roles (with
+**New role…** at the bottom). Model choices are curated by `enabledModels` and
+role kind (`image`, `speech`, `dictation`, `web`, `tiny`/`memory`, `judge`, or
+chat). Adding or editing a slot prompts for a per-slot thinking level from the
+model's supported `thinking.efforts` ladder (`Default`, `off`, `minimal`,
+`low`, `medium`, `high`, `xhigh`, `max`; skipped automatically for
+non-reasoning models), and **Change thinking level…** updates an existing slot
+while preserving `@upstream` routes and literal colon model IDs. Each accepted
+edit is saved as its own transaction when a file is authoritative; runtime-only
+sources are edited in memory only. Removing the last entry of a role deletes
+the pool after confirmation.
 
 `status` reports the effective configuration source, whether edits are
 writable or runtime-only, the main role and rotation toggle, pool order, the

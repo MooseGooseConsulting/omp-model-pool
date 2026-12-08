@@ -143,19 +143,36 @@ arguments `pick`, `edit [role]`, `status`, `doctor`, and `help`; unknown
 arguments print usage and change nothing.
 
 `pick` switches the active model of the **main** session only. It requires an
-interactive session, refuses while the session is busy, lists the authenticated
-models (with a case-insensitive filter once the list is large), re-verifies
-authenticated membership immediately before applying, and reports success only
-after the host confirms the new active model. Selecting the current model is a
-no-op. It never touches pools or counters and never switches a child session's
-model.
+interactive session, refuses while the session is busy, lists only
+authenticated models allowed by `enabledModels` in `<agentDir>/config.yml`
+(and `<cwd>/.omp/config.yml` when present) and compatible with chat roles
+(hiding embedding, image, and speech models) — matching OMP's `/model` picker
+with no upfront filter-text prompt — re-verifies authenticated membership
+immediately before applying, and reports success only after the host confirms
+the new active model. Selecting the current model is a no-op. It never touches
+pools or counters and never switches a child session's model.
 
-`edit` opens the role-pool editor. It accepts an existing role or a new bare
-role name (a single leading `@` is stripped) and offers **Add Model**,
-**Remove Entry**, **Move Earlier**, **Move Later**, **Delete Pool**, and
-**Back**. Each accepted edit is saved as its own transaction when a file is
+`edit` opens the role-pool editor, pre-populating the role picker from
+`config.yml` `modelRoles`, existing pools, and built-in OMP roles (with
+**New role…** at the bottom; a single leading `@` is stripped). Model choices
+are curated by `enabledModels` and role kind (`image`, `speech`, `dictation`,
+`web`, `tiny`/`memory`, `judge`, or chat), and the editor offers **Add model…**,
+**Change thinking level…**, **Remove entry…**, **Move earlier…**,
+**Move later…**, **Delete pool**, and **Back**. Adding a reasoning model
+prompts for a per-slot thinking level from the model's supported
+`thinking.efforts` ladder (skipped automatically for non-reasoning models),
+and **Change thinking level…** preserves `@upstream` routes and literal colon
+model IDs. Each accepted edit is saved as its own transaction when a file is
 authoritative (see *Automatic saving*). Creating a pool for an unknown role
 does not create or assign an OMP core role.
+
+For non-interactive / agent automation, `/model-pool` also accepts
+`add <role> <selector>`, `set <role> <selector...>`, `remove <role> <index>`,
+`move <role> <from> <to>`, and `delete <role>`. These subcommands are kept out
+of the interactive menu, documented in `/model-pool help`, enforce exact
+argument counts, validate selectors against authenticated models (rejecting
+invalid thinking suffixes and selector collisions), and save transactionally
+when a file is authoritative.
 
 `status` reports the effective configuration source, whether edits are writable
 or runtime-only, the main role and rotation toggle, pool order, the current
@@ -419,13 +436,16 @@ model's.
 13. Open `/model-pool`; with no argument the menu appears. `help`, `status`,
     and `doctor` run without changing pools, counters, or files; an unknown
     argument prints usage and changes nothing.
-14. `pick` on an idle main session: filter and select a listed model and confirm
-    the host reports it as active. Cancelling, selecting the current model, and
-    running `pick` in a busy or non-interactive session change nothing.
-15. `edit`: add, reorder, and remove an entry; each accepted edit is saved
-    immediately when a file is authoritative, the next spawn uses the edited
-    pool, and the cursor did not move. Remove the last entry of a role and
-    confirm the pool is deleted and core passthrough restored.
+14. `pick` on an idle main session: select a listed model from the
+    `enabledModels`-curated list and confirm the host reports it as active.
+    Cancelling, selecting the current model, and running `pick` in a busy or
+    non-interactive session change nothing.
+15. `edit`: add, change a slot's thinking level (noting that non-reasoning
+    models skip the thinking prompt), reorder, and remove an entry; each
+    accepted edit is saved immediately when a file is authoritative, the next
+    spawn uses the edited pool, and the cursor did not move. Remove the last
+    entry of a role and confirm the pool is deleted and core passthrough
+    restored.
 16. First-run: with no config file, opening the editor or running `status`
     creates nothing; the first confirmed edit creates
     `<OMP agent dir>/model-pool.json` in the nested shape. With
@@ -463,6 +483,12 @@ temp file after a transient sharing violation, and that exhaustion removes the
 temp without unlinking the live file. Doctor is pinned to a single
 authenticated snapshot per invocation, and the editor's navigation is pinned so
 deleting the last entry returns to the role picker.
+`packages/model-pool/test/picker-catalog.test.mjs` covers YAML
+`enabledModels`/`modelRoles` parsing (block, unindented sequence, multiline
+flow list, inline mapping, and workspace override), glob matching, role-kind
+filtering, literal colon IDs and reverse-collision checks, routed/abbreviated
+effort editing, prototype-safe role names, and scripted subcommand arity and
+validation.
 
 ## End-to-end test against a real OMP (offline)
 
@@ -488,11 +514,17 @@ Every assertion is taken from the host's own record, never the extension's log:
   proves in-process wraparound and that the counter is keyed by role, not by
   agent name;
 - a pool whose only entry is unavailable leaves the spawn on its pinned model
-  (fail open) without a wire request for the missing entry.
+  (fail open) without a wire request for the missing entry;
+- `test/e2e/picker-rpc.mjs` drives `/model-pool` over `omp --mode rpc` with
+  zero typed inputs (exercising real `Bun.YAML` + `Bun.Glob`, automatic
+  thinking-prompt skip for `reasoning: false`, and `Change thinking level…`)
+  and chains two `omp -p` turns against the loopback server using the saved
+  `model-pool.json`.
 
 An absent binary, a timeout, a CLI error, a malformed transcript or a model
-mismatch fails the suite. CI pins the published `omp-linux-x64` v19.2.1 asset
-and verifies its SHA-256 before use.
+mismatch fails the suite. CI pins a published `omp-linux-x64` release asset
+(kept up to date by Renovate with its matching `SHA256SUMS.txt` digest) and
+verifies its SHA-256 before use.
 
 ## Live gateway smoke test (optional)
 

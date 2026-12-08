@@ -8,6 +8,8 @@
 // filesystem.
 
 function parseSelector(spec) {
+  // Rich rows (provider, id, name, kind, reasoning, thinking, ...) pass through unchanged.
+  if (spec !== null && typeof spec === "object") return { ...spec };
   const slash = spec.indexOf("/");
   return slash >= 0
     ? { provider: spec.slice(0, slash), id: spec.slice(slash + 1) }
@@ -18,22 +20,23 @@ function parseSelector(spec) {
 // sit on either side of the colon. Only the level token is an effort request:
 // `provider/id:high`, `provider/id:high@upstream` and
 // `provider/id@upstream:high` all mean "set level `level` for `provider/id`".
+const ROUTE_RE = "[A-Za-z0-9-]+(?:/[A-Za-z0-9-]+)*";
+const RE_COLON_AT_ROUTE = new RegExp(`^(.+?):([A-Za-z][A-Za-z0-9]*)@(${ROUTE_RE})$`);
+const RE_AT_ROUTE_COLON = new RegExp(`^(.+?)@(${ROUTE_RE}):([A-Za-z][A-Za-z0-9]*)$`);
+const RE_AT_ROUTE_ONLY = new RegExp(`^(.+?)@(${ROUTE_RE})$`);
+const RE_PLAIN_COLON = /^(.+?):([A-Za-z][A-Za-z0-9]*)$/;
+
 function parseEffortSelector(spec) {
   const text = String(spec ?? "").trim();
-  const at = text.indexOf("@");
-  const colon = text.indexOf(":");
-  // Each segment spans one delimiter up to the next one behind it; a delimiter
-  // that comes first ends the segment, otherwise it runs to the end.
-  const segment = (start, stop) =>
-    start < 0
-      ? undefined
-      : text.slice(start + 1, stop < 0 ? undefined : stop) || undefined;
-  const head = Math.min(at < 0 ? text.length : at, colon < 0 ? text.length : colon);
-  return {
-    body: text.slice(0, head),
-    upstream: segment(at, colon > at ? colon : -1),
-    level: segment(colon, at > colon ? at : -1),
-  };
+  const viaColon = text.match(RE_COLON_AT_ROUTE);
+  if (viaColon) return { body: viaColon[1], level: viaColon[2], upstream: viaColon[3] };
+  const viaRoute = text.match(RE_AT_ROUTE_COLON);
+  if (viaRoute) return { body: viaRoute[1], upstream: viaRoute[2], level: viaRoute[3] };
+  const routeOnly = text.match(RE_AT_ROUTE_ONLY);
+  if (routeOnly) return { body: routeOnly[1], upstream: routeOnly[2], level: undefined };
+  const plain = text.match(RE_PLAIN_COLON);
+  if (plain) return { body: plain[1], upstream: undefined, level: plain[2] };
+  return { body: text, upstream: undefined, level: undefined };
 }
 
 const KNOWN_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -175,7 +178,16 @@ export function createFakeHost(options = {}) {
       calls.select.push([title, opts]);
       if (queues.select.length === 0) return undefined;
       const next = queues.select.shift();
-      return typeof next === "function" ? next(title, opts) : next;
+      const result = typeof next === "function" ? next(title, opts) : next;
+      if (typeof result === "string") {
+        const labels = (opts ?? []).map((o) => (typeof o === "string" ? o : o.label));
+        if (!labels.includes(result)) {
+          throw new Error(
+            `fake-host ui.select("${title}"): scripted choice ${JSON.stringify(result)} is not in options [${labels.join(", ")}]`,
+          );
+        }
+      }
+      return result;
     },
     input: async (title, placeholder) => {
       calls.input.push([title, placeholder]);

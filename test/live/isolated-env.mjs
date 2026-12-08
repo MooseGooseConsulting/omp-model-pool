@@ -181,7 +181,9 @@ export function createIsolatedEnv({ poolConfig, repoRoot, label = "run", provide
   env.OMP_LIVE_ROOT = root;
   // Pool wiring for this run: the extension reads the pool set from the
   // environment, and the extension reads the pool state file location too.
-  env.OMP_MODEL_POOLS_JSON = JSON.stringify(poolConfig);
+  // An undefined `poolConfig` leaves OMP_MODEL_POOLS_JSON unset so the extension
+  // runs file-backed on `<agentDir>/model-pool.json`, as it does for a person.
+  if (poolConfig !== undefined) env.OMP_MODEL_POOLS_JSON = JSON.stringify(poolConfig);
   env.OMP_MODEL_POOL_STATE = stateFile;
 
   const ompArgs = [

@@ -11,7 +11,7 @@
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run build && node --test \"packages/*/test/*.test.mjs\" \"test/**/*.test.mjs\"",
-    "test:e2e": "node test/e2e/run-e2e.mjs",
+    "test:e2e": "node test/e2e/run-e2e.mjs && node test/e2e/picker-rpc.mjs",
     "test:live": "npm run build && node test/live/run-live.mjs"
   },
   "license": "MIT"
