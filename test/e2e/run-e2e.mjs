@@ -267,7 +267,7 @@ function toolResultTexts(file) {
 /** Any completed task tool result, regardless of the subagent instance name. */
 const TASK_RESULT_DONE = /<task-result id="[^"]+" agent="[^"]+" status="completed"/;
 const TASK_OUTPUT_OK = /<output>\s*OK\s*<\/output>/;
-const STRICT_BLOCK_REASON = "no authenticated model available for role @slow";
+const STRICT_BLOCK_REASON = "no authenticated model available in pool/slow";
 
 // ---------------------------------------------------------------------------
 // Wire capture helpers.
@@ -317,7 +317,7 @@ async function caseRotation() {
       const step = `case 1 run ${runNo}`;
       const before = new Set(sessionPaths(isolated));
       const captureStart = fixture.captures.length;
-      await spawnOmp(isolated, [...isolated.ompArgs, "--model", PIN_SELECTOR, "--thinking", "low", "-p", PROMPT], step);
+      await spawnOmp(isolated, [...isolated.ompArgs, "--model", "pool/default", "--thinking", "low", "-p", PROMPT], step);
 
       const fresh = newTranscripts(before, isolated);
       expect(fresh.length === 1, `${step}: exactly one new transcript`, `${fresh.length} new: ${fresh.join(", ")}`);
@@ -424,7 +424,7 @@ async function caseInMemoryRotation() {
       const step = `case 1b run ${runNo}`;
       const before = new Set(sessionPaths(isolated));
       const captureStart = fixture.captures.length;
-      await spawnOmp(isolated, [...isolated.ompArgs, "--model", PIN_SELECTOR, "-p", PROMPT], step);
+      await spawnOmp(isolated, [...isolated.ompArgs, "--model", "pool/default", "-p", PROMPT], step);
 
       const fresh = newTranscripts(before, isolated);
       expect(fresh.length === 1, `${step}: exactly one new transcript`, `${fresh.length} new: ${fresh.join(", ")}`);
@@ -490,10 +490,10 @@ function enableModelFallback(overlayFile, label) {
 }
 
 async function caseFailoverChain() {
-  const poolConfig = { slow: SLOW_POOL, enableMainSessionRotation: false, persistCounters: true };
+  const poolConfig = { slow: SLOW_POOL, persistCounters: true };
   await inIsolatedRoot(
     "case-2d failover",
-    caseOptions(poolConfig, { overlayExtra: ["modelRoles:", "  slow: " + PIN_SELECTOR] }),
+    caseOptions(poolConfig, { overlayExtra: ["modelRoles:", "  slow: pool/slow"] }),
     async (isolated) => {
       writeModelsYaml(isolated.agentDir, fixture.port);
       writeScoutAgent(isolated.agentDir);
@@ -592,7 +592,7 @@ async function caseFailoverChain() {
 // ---------------------------------------------------------------------------
 
 /** The slow-role overlay every bounded scenario shares. */
-const BOUNDED_SLOW_OVERLAY = ["modelRoles:", `  slow: ${PIN_SELECTOR}`];
+const BOUNDED_SLOW_OVERLAY = ["modelRoles:", "  slow: pool/slow"];
 
 /**
  * One bounded-chain scenario: a parent that delegates once to the three-entry
@@ -610,7 +610,7 @@ const BOUNDED_SLOW_OVERLAY = ["modelRoles:", `  slow: ${PIN_SELECTOR}`];
  */
 async function runBoundedScenario({ label, maxFallbacks, forced, childIdentity, expectCompleted = true, assertWindow }) {
   const step = `case 2e ${label}`;
-  const poolConfig = { slow: SLOW_POOL_THREE, enableMainSessionRotation: false, persistCounters: true };
+  const poolConfig = { slow: SLOW_POOL_THREE, persistCounters: true };
   if (maxFallbacks !== undefined) poolConfig.maxFallbacks = maxFallbacks;
   await inIsolatedRoot(`case-2e bounded ${label}`, caseOptions(poolConfig, { overlayExtra: BOUNDED_SLOW_OVERLAY }), async (isolated) => {
     writeModelsYaml(isolated.agentDir, fixture.port);
@@ -804,10 +804,10 @@ function selectorAttempted(captures, rejections) {
 }
 
 async function caseDelegation() {
-  const poolConfig = { slow: SLOW_POOL, enableMainSessionRotation: false, persistCounters: true };
+  const poolConfig = { slow: SLOW_POOL, persistCounters: true };
   await inIsolatedRoot(
     "case-2 delegation",
-    caseOptions(poolConfig, { overlayExtra: ["modelRoles:", `  slow: ${PIN_SELECTOR}`] }),
+    caseOptions(poolConfig, { overlayExtra: ["modelRoles:", "  slow: pool/slow"] }),
     async (isolated) => {
       writeModelsYaml(isolated.agentDir, fixture.port);
       // Route the loopback scout on the slow role: the bundled scout carries
@@ -961,7 +961,7 @@ async function caseFailOpenAndStrict() {
   // real host: the child still spawns on the role's pinned model, the pool
   // cursor never advances, and the fixture never sees the dead selector.
   const brokenPool = [`${PROVIDER}/does-not-exist`];
-  const failOpenConfig = { slow: brokenPool, enableMainSessionRotation: false, persistCounters: true };
+  const failOpenConfig = { slow: brokenPool, persistCounters: true };
   await inIsolatedRoot(
     "case-2b fail-open",
     caseOptions(failOpenConfig, { overlayExtra: ["modelRoles:", `  slow: ${PIN_SELECTOR}`] }),
@@ -1001,10 +1001,10 @@ async function caseFailOpenAndStrict() {
   // Gap C: the same broken pool with `strict: ["slow"]` must BLOCK the spawn
   // with the configured reason, not silently pin. `strict` is a real
   // extension config key (boolean | string[]), so nothing is invented here.
-  const strictConfig = { slow: brokenPool, enableMainSessionRotation: false, persistCounters: true, strict: ["slow"] };
+  const strictConfig = { slow: brokenPool, persistCounters: true, strict: ["slow"] };
   await inIsolatedRoot(
     "case-2c strict",
-    caseOptions(strictConfig, { overlayExtra: ["modelRoles:", `  slow: ${PIN_SELECTOR}`] }),
+    caseOptions(strictConfig, { overlayExtra: ["modelRoles:", "  slow: pool/slow"] }),
     async (isolated) => {
       writeModelsYaml(isolated.agentDir, fixture.port);
       const { before, captureStart, rejectionStart } = await runDelegationParent(isolated, [{ name: "pool-review", agent: "reviewer" }], "case 2c strict");

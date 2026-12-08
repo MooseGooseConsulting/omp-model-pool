@@ -69,7 +69,7 @@ const SLOW_EVENT = {
   agent: "reviewer",
   invocationKind: "task",
   modelRole: "@slow",
-  patterns: ["@slow"],
+  patterns: ["pool/slow"],
 };
 
 describe("command registration", () => {
@@ -298,7 +298,7 @@ describe("/model-pool edit", () => {
     mod.default(host.pi, { pools: {} });
     const models = host.models(["p/a", "p/b"]);
 
-    host.pushSelect("New role…");
+    host.pushSelect("New pool…");
     host.pushInput("slow");
     host.pushSelect("Add model…");
     host.pushSelect("p/a");
@@ -333,14 +333,14 @@ describe("/model-pool edit", () => {
   it("explains that a new role pool does not create an OMP core role", async () => {
     const host = createFakeHost();
     mod.default(host.pi, { pools: {} });
-    host.pushSelect("New role…");
+    host.pushSelect("New pool…");
     host.pushInput("slow");
     host.pushSelect("Back");
 
     await runCommand(host, "edit", host.mainCtx(host.models(["p/a"])));
 
     assert.ok(
-      host.notified.some(([msg]) => msg.includes("does not create or assign an OMP core role")),
+      host.notified.some(([msg]) => msg.includes("takes effect only where you select it")),
     );
     assert.deepEqual(pools(), {}, "entering a new role name must not create a pool by itself");
   });
@@ -374,6 +374,24 @@ describe("/model-pool edit", () => {
       host.notified.some(([msg, type]) => type === "warning" && msg.includes("no longer authenticated")),
       "the stale selection is reported, not silently added",
     );
+  });
+
+  it("re-publishes the pool provider after a new pool is created", async () => {
+    const host = createFakeHost();
+    mod.default(host.pi, { pools: {} });
+    assert.deepEqual(host.registeredModels(mod.POOL_PROVIDER), [], "nothing is published for zero pools");
+
+    host.pushSelect("New pool…");
+    host.pushInput("slow");
+    host.pushSelect("Add model…");
+    host.pushSelect("p/a");
+    host.pushSelect("Default");
+    await runCommand(host, "edit", host.mainCtx(host.models(["p/a"])));
+
+    const ids = host.registeredModels(mod.POOL_PROVIDER).map((model) => model.id);
+    assert.deepEqual(ids, ["slow"], "the host received a model list containing the new pool");
+    await runCommand(host, "delete slow", host.mainCtx(host.models(["p/a"])));
+    assert.deepEqual(host.registeredModels(mod.POOL_PROVIDER), [], "deleting the last pool removes its selectable row");
   });
 
   it("removes a slot", async () => {
@@ -411,22 +429,21 @@ describe("/model-pool edit", () => {
     assert.deepEqual(counters(), {});
     // The next screen is the role chooser, and the deleted role is gone from it.
     assert.equal(host.calls.select.length, 2, "a successful delete reopens the role chooser");
-    assert.match(host.calls.select[1][0], /Role pools/);
+    assert.match(host.calls.select[1][0], /Pools/);
     // The chooser's options are labelled objects, not sentinel strings.
     const chooserOptions = host.calls.select[1][1];
     const labels = chooserOptions.map((item) => item?.label ?? item);
     assert.deepEqual(
-      labels.slice(-2),
-      ["New role…", "Back"],
-      "the chooser ends with the editor's built-in actions",
+      labels,
+      ["New pool…", "Back"],
+      "the chooser offers the editor's built-in actions",
     );
-    // OMP's built-in roles are listed even without `modelRoles` in config.yml,
-    // so a fresh profile never has to type `default` or `slow`.
-    for (const role of ["@default", "@slow", "@plan", "@judge"]) {
-      assert.ok(labels.includes(role), `${role} is offered on a fresh profile`);
-    }
-    const slow = chooserOptions.find((item) => item?.label === "@slow");
-    assert.equal(slow?.description, "no pool yet", "the deleted role keeps no pool");
+    assert.ok(
+      !chooserOptions.some(
+        (item) => `${item?.label ?? ""}${item?.description ?? ""}${item?.value ?? ""}`.includes("pool/slow"),
+      ),
+      "the chooser offers no deleted role",
+    );
   });
 
   it("removes the final slot only after confirmation, returning to a chooser without the role", async () => {
@@ -441,8 +458,10 @@ describe("/model-pool edit", () => {
     assert.equal(host.calls.confirm.length, 1, "removing the final slot confirms first");
     assert.equal(host.calls.select.length, 3, "the editor returns to the role chooser");
     const [, , chooser] = host.calls.select;
-    const slow = chooser[1].find((item) => item?.label === "@slow");
-    assert.equal(slow?.description, "no pool yet", "the removed role is left without a pool");
+    assert.ok(
+      !chooser[1].some((item) => `${item?.value ?? ""}${item?.label ?? ""}`.includes("slow")),
+      "the removed role is not offered again",
+    );
   });
 
   it("reopens the existing role when the delete confirmation is declined", async () => {
@@ -462,13 +481,13 @@ describe("/model-pool edit", () => {
       3,
       "a declined confirmation reopens the role editor, then the chooser",
     );
-    assert.match(host.calls.select[1][0], /@slow/);
+    assert.match(host.calls.select[1][0], /pool\/slow/);
     assert.ok(
       host.calls.select[1][1].some((item) => (item?.label ?? item) === "Delete pool"),
       "the editor still offers the declined action",
     );
     assert.ok(
-      host.calls.select[2][1].some((item) => `${item?.label ?? ""}${item?.value ?? ""}`.includes("@slow")),
+      host.calls.select[2][1].some((item) => `${item?.label ?? ""}${item?.value ?? ""}`.includes("pool/slow")),
       "the reopened chooser still offers the undeleted role",
     );
   });
@@ -493,15 +512,15 @@ describe("/model-pool edit", () => {
       "the failed save is reported",
     );
     assert.ok(
-      !host.notified.some(([msg]) => msg.includes("deleted @slow")),
+      !host.notified.some(([msg]) => msg.includes("deleted pool/slow")),
       "the failure is not reported as a delete",
     );
     // A failed save reopens the role editor — the third screen is the same
     // role's actions — and then the chooser.
     assert.equal(host.calls.select.length, 3, "a failed save reopens the role editor, then the chooser");
-    assert.match(host.calls.select[1][0], /@slow/);
+    assert.match(host.calls.select[1][0], /pool\/slow/);
     assert.ok(
-      host.calls.select[2][1].some((item) => `${item?.label ?? ""}${item?.value ?? ""}`.includes("@slow")),
+      host.calls.select[2][1].some((item) => `${item?.label ?? ""}${item?.value ?? ""}`.includes("pool/slow")),
       "the reopened chooser still offers the unsaved role",
     );
     assert.ok(
@@ -520,12 +539,12 @@ describe("/model-pool edit", () => {
     models.list = () => listed.map((m) => ({ ...m }));
 
     // The chooser offers labelled roles and `pickLabeled` looks the answer up
-    // by label, so the queue must return "@slow", not the bare role key.
+    // by label, so the queue must return "pool/slow", not the bare role key.
     host.pushSelect(() => {
       listed = listed.filter((m) => m.id !== "b");
       return "Back";
     });
-    host.pushSelect("@slow");
+    host.pushSelect("pool/slow");
     host.pushSelect("Back");
     await runCommand(host, "edit slow", host.mainCtx(models));
 
@@ -539,8 +558,8 @@ describe("/model-pool edit", () => {
       "the second summary is not the stale one",
     );
     // Back re-enters the role's editor and only then returns to the chooser.
-    assert.match(host.calls.select[2][0], /@slow/, "the reselected role reopens its editor");
-    assert.equal(host.calls.select[3][0].includes("Role pools"), true, "Back reopens the role chooser");
+    assert.match(host.calls.select[2][0], /pool\/slow/, "the reselected role reopens its editor");
+    assert.equal(host.calls.select[3][0].includes("Pools"), true, "Back reopens the role chooser");
     assert.deepEqual(pools(), { slow: ["p/a", "p/b"] });
     assert.deepEqual(counters(), {});
   });
@@ -620,6 +639,25 @@ describe("/model-pool status, doctor, help", () => {
 // it. The file-level hooks isolate the agent dir, clear the pool config and
 // reset the counters, so this suite needs none of its own.
 // ---------------------------------------------------------------------------
+describe("pool dispatch history", () => {
+  it("keeps each reviewer's selected member after another reviewer advances the pool", async () => {
+    const host = createFakeHost();
+    const entries = [];
+    host.pi.appendEntry = (customType, data) => entries.push({ type: "custom", customType, data });
+    mod.default(host.pi, { pools: { team: ["p/a", "p/b"] } });
+    const ctx = host.mainCtx(host.models(["p/a", "p/b"]), { sessionManager: { getEntries: () => entries } });
+    const spawn = { ...SLOW_EVENT, patterns: ["pool/team"] };
+    const first = await host.handlers.before_subagent_spawn({ ...spawn, spawnKey: "review-1" }, ctx);
+    const second = await host.handlers.before_subagent_spawn({ ...spawn, spawnKey: "review-2" }, ctx);
+    assert.equal(headOf(first.model), "p/a");
+    assert.equal(headOf(second.model), "p/b");
+    await runCommand(host, "status", ctx);
+    const status = host.notified.at(-1)[0];
+    assert.match(status, /review-1.*@slow.*pool\/team.*p\/a.*slot 1 of 2/);
+    assert.match(status, /review-2.*@slow.*pool\/team.*p\/b.*slot 2 of 2/);
+  });
+});
+
 describe("/model-pool doctor (registered command)", () => {
   it("judges every entry against one snapshot, resolving each entry once", async () => {
     const host = createFakeHost();
