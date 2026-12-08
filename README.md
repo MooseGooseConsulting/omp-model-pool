@@ -522,8 +522,9 @@ Every assertion is taken from the host's own record, never the extension's log:
   `model-pool.json`.
 
 An absent binary, a timeout, a CLI error, a malformed transcript or a model
-mismatch fails the suite. CI pins the published `omp-linux-x64` v19.2.1 asset
-and verifies its SHA-256 before use.
+mismatch fails the suite. CI pins a published `omp-linux-x64` release asset
+(kept up to date by Renovate with its matching `SHA256SUMS.txt` digest) and
+verifies its SHA-256 before use.
 
 ## Live gateway smoke test (optional)
 
