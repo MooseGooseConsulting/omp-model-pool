@@ -673,4 +673,33 @@ describe("review regressions", () => {
     const saved = JSON.parse(fs.readFileSync(path.join(agentDir, "model-pool.json"), "utf8"));
     assert.deepEqual(saved, { pools: { slow: ["b:high:low"] } });
   });
+
+  // `p/b:hi` resolving to a literal `p/b:high` row (OMP's fuzzy match): the
+  // suffix belongs to the id, so it is never treated as a thinking level.
+  const absorbingModels = (host) => {
+    const base = host.models([row("p", "b:high", { reasoning: true, thinking: { efforts: ["low", "high"] } })]);
+    return { ...base, resolve: (spec) => (String(spec).trim() === "p/b:hi" ? base.resolve("p/b:high") : base.resolve(spec)) };
+  };
+
+  it("edits an abbreviated slot that names a literal id against that id (p/b:hi -> p/b:high:low)", async () => {
+    fs.writeFileSync(path.join(agentDir, "model-pool.json"), JSON.stringify({ pools: { slow: ["p/b:hi"] } }));
+    const host = createFakeHost();
+    mod.default(host.pi);
+    host.pushSelect("Change thinking level…");
+    host.pushSelect("1. p/b:hi");
+    host.pushSelect("low");
+    host.pushSelect("Back");
+    host.pushSelect("Back");
+    await host.command.options.handler("edit slow", host.mainCtx(absorbingModels(host)));
+    const saved = JSON.parse(fs.readFileSync(path.join(agentDir, "model-pool.json"), "utf8"));
+    assert.deepEqual(saved.pools, { slow: ["p/b:high:low"] });
+  });
+
+  it("refuses a scripted selector whose effort suffix is swallowed by a literal id", async () => {
+    const host = createFakeHost();
+    mod.default(host.pi, { pools: { slow: ["p/b:high"] } });
+    await host.command.options.handler("add slow p/b:hi", host.mainCtx(absorbingModels(host)));
+    assert.deepEqual({ ...mod.getPools() }, { slow: ["p/b:high"] }, "nothing was saved");
+    assert.ok(host.notified.some(([msg, type]) => type === "error" && msg.includes("resolves to the literal model p/b:high")));
+  });
 });

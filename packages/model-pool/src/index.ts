@@ -167,6 +167,35 @@ function namesModelLiterally(selector: string, model: ModelLike): boolean {
   return wanted === identity || wanted === identityId(identity);
 }
 
+/**
+ * Is the selector's `:level` suffix part of the literal id it resolved to,
+ * rather than an effort request? True when the resolved id ends in that level
+ * and the selector without the suffix does not name the same model: `p/b:hi`
+ * resolving to a literal `b:high` row (base `p/b` is another model, or none).
+ * `p/b:high:high` (base `p/b:high`, the same model) is an explicit request, and
+ * a name that merely ends in the level word (`p/b-high:high`) is too — `-high`
+ * is not `:high`. Rotation, the thinking editor and the scripted commands
+ * share this rule so a slot means the same thing everywhere.
+ */
+function suffixBelongsToLiteralId(models: ModelsQuery | undefined, selector: string, resolved: ModelLike): boolean {
+  const identity = modelIdentity(resolved);
+  if (identity.length === 0) return false;
+  const token = effortSuffixToken(selector);
+  if (token === undefined) return false;
+  const canonical = canonicalThinkingLevel(token);
+  if (!identity.endsWith(`:${token}`) && !(canonical !== undefined && identity.endsWith(`:${canonical}`))) return false;
+  const parsed = parseSlotEffort(selector);
+  const base = parsed.route !== undefined ? `${parsed.base}@${parsed.route}` : parsed.base;
+  if (base === selector.trim()) return true;
+  let baseModel: ModelLike | undefined;
+  try {
+    baseModel = models?.resolve(base);
+  } catch {
+    baseModel = undefined;
+  }
+  return baseModel === undefined || baseModel === null || modelIdentity(baseModel) !== identity;
+}
+
 /** Route slugs after `@` in a selector: slash-separated alphanumeric/hyphen words. */
 const ROUTE_PATTERN = "[A-Za-z0-9-]+(?:/[A-Za-z0-9-]+)*";
 
@@ -245,30 +274,9 @@ function resolveExplicitThinking(
   if (!first.alternative.startsWith("@")) {
     // A selector that names a literal id exactly (`p/b:high` or bare `b:high`
     // for a row whose id is `b:high`) carries no effort request.
-    if (namesModelLiterally(first.alternative, { provider: identityProvider(first.identity), id: identityId(first.identity) })) {
-      return {};
-    }
-    // When the resolved id itself ends in the level, the suffix is an explicit
-    // request only if the selector without it still names that model:
-    // `p/b:high:high` (base `p/b:high`) applies `high`, while a prefix token
-    // `p/b:hi` resolving to a literal `b:high` row (base `p/b`, another model)
-    // does not. A name that merely ends in the level word (`p/b-high`) is
-    // still an explicit `:high` request — `-high` is not `:high`.
-    if (
-      first.identity.endsWith(`:${token}`) ||
-      (canonical !== undefined && first.identity.endsWith(`:${canonical}`))
-    ) {
-      const parsed = parseSlotEffort(first.alternative);
-      const base = parsed.route !== undefined ? `${parsed.base}@${parsed.route}` : parsed.base;
-      if (base === first.alternative) return {};
-      let baseModel: ModelLike | undefined;
-      try {
-        baseModel = models.resolve(base);
-      } catch {
-        baseModel = undefined;
-      }
-      if (baseModel === undefined || baseModel === null || modelIdentity(baseModel) !== first.identity) return {};
-    }
+    const resolvedRow = { provider: identityProvider(first.identity), id: identityId(first.identity) };
+    if (namesModelLiterally(first.alternative, resolvedRow)) return {};
+    if (suffixBelongsToLiteralId(models, first.alternative, resolvedRow)) return {};
   }
   if (canonical !== undefined) return { level: canonical };
   if (token === "auto") return { autoExplicit: true };
@@ -1606,7 +1614,10 @@ function poolModelDefinitions(models: ModelsQuery | undefined): ProviderModelDef
     let contextWindow: number | undefined;
     let maxTokens: number | undefined;
     let reasoning = false;
-    let images = members.length > 0;
+    // Image input needs at least one resolved member, and every resolved
+    // member must accept images; with no registry the pool stays text-only.
+    let images = true;
+    let resolvedMembers = 0;
     const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     for (const selector of members) {
       let resolved: ModelLike | undefined;
@@ -1616,6 +1627,7 @@ function poolModelDefinitions(models: ModelsQuery | undefined): ProviderModelDef
         resolved = undefined;
       }
       if (resolved === undefined || resolved === null) continue;
+      resolvedMembers++;
       const window = positiveNumber(resolved["contextWindow"]);
       const tokens = positiveNumber(resolved["maxTokens"]);
       if (window !== undefined) contextWindow = contextWindow === undefined ? window : Math.min(contextWindow, window);
@@ -1635,7 +1647,7 @@ function poolModelDefinitions(models: ModelsQuery | undefined): ProviderModelDef
       id: name,
       name: `Pool: ${name} (${members.length} models)`,
       reasoning,
-      input: images ? ["text", "image"] : ["text"],
+      input: images && resolvedMembers > 0 ? ["text", "image"] : ["text"],
       cost,
       contextWindow: contextWindow ?? FALLBACK_CONTEXT_WINDOW,
       maxTokens: maxTokens ?? FALLBACK_MAX_TOKENS,
@@ -1939,7 +1951,11 @@ export async function savePoolEdit(
   }
   const nested = next?.find((selector) => selector.startsWith(`${POOL_PROVIDER}/`));
   if (nested !== undefined) return { ok: false, error: `a pool cannot contain another pool (${nested})` };
-  if (configShape === "flat" && RESERVED_FLAT_KEYS.has(name)) {
+  // The loader reads a flat `maxFallbacks` holding a list as a pool, so a pool
+  // loaded under that name can be edited and deleted too. Creating one is still
+  // refused, since it would replace the numeric option.
+  const loadedFlatPool = name === "maxFallbacks" && Object.prototype.hasOwnProperty.call(activeConfig.pools, name);
+  if (configShape === "flat" && RESERVED_FLAT_KEYS.has(name) && !loadedFlatPool) {
     return {
       ok: false,
       error: `a flat config cannot hold a pool named "${name}" (it collides with a top-level option key)`,
@@ -3541,7 +3557,18 @@ async function runPoolEditor(pi: ExtensionApiLike, ctx: ExtensionContextLike, in
         slotModel = undefined;
       }
       const isLiteralId = slotModel !== undefined && slotModel !== null && namesModelLiterally(slot, slotModel);
-      const { base, route, level: currentLevel } = parseSlotEffort(slot, isLiteralId);
+      // A slot like `p/b:hi` that resolves to a literal `p/b:high` row carries
+      // no effort: edit it against the literal id, so `low` saves `p/b:high:low`.
+      const absorbed =
+        !isLiteralId &&
+        slotModel !== undefined &&
+        slotModel !== null &&
+        !slot.includes("@") &&
+        suffixBelongsToLiteralId(ctx.models, slot, slotModel);
+      const parsedSlot = absorbed
+        ? { base: modelIdentity(slotModel as ModelLike) }
+        : parseSlotEffort(slot, isLiteralId);
+      const { base, route, level: currentLevel } = parsedSlot as { base: string; route?: string; level?: string };
       let model: ModelLike = slotModel ?? {};
       if (slotModel === undefined || slotModel === null) {
         try {
@@ -3768,6 +3795,20 @@ async function runScriptedEdit(
         const resolvedId = resolved === undefined || resolved === null ? "" : modelIdentity(resolved);
         invalidToken = findInvalidThinkingSuffix(alternative, resolvedId);
         if (invalidToken !== undefined) break;
+        if (
+          resolved !== undefined &&
+          resolved !== null &&
+          !namesModelLiterally(alternative, resolved) &&
+          suffixBelongsToLiteralId(ctx.models, alternative, resolved)
+        ) {
+          emit(
+            pi,
+            ctx,
+            `${command}: ${alternative} resolves to the literal model ${resolvedId}, so its suffix is not a thinking level; write ${resolvedId} or ${resolvedId}:<level>. Nothing was saved`,
+            "error",
+          );
+          return;
+        }
       }
       if (invalidToken !== undefined) {
         emit(
@@ -3787,7 +3828,7 @@ async function runScriptedEdit(
       return;
     }
     if (pool.length === 0) {
-      emit(pi, ctx, `remove: pool/${name} has no pool`, "warning");
+      emit(pi, ctx, `remove: pool/${name} is not configured`, "warning");
       return;
     }
     const index = slotNumber(args[1]);
@@ -3804,7 +3845,7 @@ async function runScriptedEdit(
       return;
     }
     if (pool.length === 0) {
-      emit(pi, ctx, `move: pool/${name} has no pool`, "warning");
+      emit(pi, ctx, `move: pool/${name} is not configured`, "warning");
       return;
     }
     const from = slotNumber(args[1]);
@@ -3824,7 +3865,7 @@ async function runScriptedEdit(
       return;
     }
     if (pool.length === 0) {
-      emit(pi, ctx, `delete: pool/${name} has no pool`, "warning");
+      emit(pi, ctx, `delete: pool/${name} is not configured`, "warning");
       return;
     }
     next = null;

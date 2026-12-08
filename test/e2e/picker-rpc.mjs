@@ -216,7 +216,6 @@ function drive(isolated, steps) {
     let index = 0;
     let done = false;
     let promptSent = false;
-    let flushTimer;
     const notices = [];
     let timer;
 
@@ -224,7 +223,6 @@ function drive(isolated, steps) {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      clearTimeout(flushTimer);
       try {
         child.kill();
       } catch {
@@ -253,8 +251,23 @@ function drive(isolated, steps) {
         send({ id: "walk-1", type: "prompt", message: "/model-pool" });
         return;
       }
-      if (index === steps.length && (msg.type === "response" || msg.type === "prompt_result" || msg.type === "agent_end")) {
-        finish("script complete");
+      // The walkthrough passes only when `/model-pool` itself reports success
+      // after every scripted step: an extension command is acknowledged when
+      // admitted and completes with one `prompt_result` carrying its id.
+      if (msg.id === "walk-1" && msg.type === "response" && msg.success === false) {
+        finish(`/model-pool was refused: ${msg.error ?? "unknown error"}`);
+        return;
+      }
+      if (msg.id === "walk-1" && msg.type === "prompt_result") {
+        if (msg.status !== "completed") {
+          finish(`/model-pool ended with status ${msg.status}${msg.error?.message ? `: ${msg.error.message}` : ""}`);
+        } else {
+          finish(index === steps.length ? "script complete" : `/model-pool completed before step ${index + 1}`);
+        }
+        return;
+      }
+      if (msg.id === "walk-1" && msg.type === "response" && msg.data?.agentInvoked === false) {
+        finish(index === steps.length ? "script complete" : `/model-pool completed before step ${index + 1}`);
         return;
       }
       if (msg.type !== "extension_ui_request") return;
@@ -287,13 +300,13 @@ function drive(isolated, steps) {
       say(`       selects: ${step.answer}`);
       send({ type: "extension_ui_response", id: msg.id, value: step.answer });
       index += 1;
-      if (index === steps.length) {
-        flushTimer = setTimeout(() => finish("script complete"), 1500);
-      }
     };
 
+    // Decode as a stream so a multi-byte character split across chunks
+    // (the "…" in "Add model…") is not corrupted.
+    child.stdout.setEncoding("utf8");
     child.stdout.on("data", (d) => {
-      buffer += d.toString();
+      buffer += d;
       let nl;
       while ((nl = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, nl).trim();
@@ -365,13 +378,14 @@ async function main() {
   sweepAbandonedRoots();
 
   const bin = resolveOmpBin();
-  const version = await new Promise((resolve) => {
-    const c = spawn(bin, ["--version"], { shell: false, windowsHide: true });
-    let out = "";
-    c.stdout.on("data", (d) => (out += d));
-    c.on("error", () => resolve(undefined));
-    c.on("close", () => resolve(out.trim()));
-  });
+  // Probe the binary with an allow-listed environment and a deadline, like
+  // run-e2e.mjs: the operator's credentials and proxies never reach it.
+  const probeEnv = {};
+  for (const key of ["PATH", "Path", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT"]) {
+    if (process.env[key] !== undefined) probeEnv[key] = process.env[key];
+  }
+  const probe = await runOmp(["--version"], { cwd: process.cwd(), env: probeEnv, timeoutMs: 30_000 });
+  const version = probe.code === 0 ? probe.stdout.trim() : undefined;
   if (version === undefined) {
     check(false, "omp binary available", `could not execute ${bin}`);
     process.exitCode = 1;

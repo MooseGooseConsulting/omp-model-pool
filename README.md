@@ -1,11 +1,12 @@
 # omp-model-pool
 
-This workspace contains one [oh-my-pi](https://github.com/can1357/oh-my-pi)
-extension package:
+This workspace contains two [oh-my-pi](https://github.com/can1357/oh-my-pi)
+extension packages:
 
 | Package | Extension | What it does |
 |---|---|---|
 | [`packages/model-pool`](packages/model-pool) | `omp-model-pool` | Create a named model pool and select it in OMP or assign it to a role. |
+| [`packages/skill-hints`](packages/skill-hints) | `omp-skill-hints` | Suggest relevant skills for a prompt without loading them. Install and disable steps are in [its README](packages/skill-hints/README.md). |
 
 ## Install
 
