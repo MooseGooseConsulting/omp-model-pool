@@ -379,10 +379,18 @@ describe("scripting subcommands", () => {
 
   it("refuses an unauthenticated selector and saves nothing", async () => {
     const host = createFakeHost();
-    mod.default(host.pi, { pools: { slow: ["p/a"] } });
-    await run(host, "add slow p/zzz");
-    await run(host, "set slow p/a p/zzz");
-    assert.deepEqual(pools(), { slow: ["p/a"] });
+    const file = path.join(agentDir, "model-pool.json");
+    const original = { slow: ["p/b", "p/c"] };
+    const bytes = JSON.stringify({ pools: original });
+    fs.writeFileSync(file, bytes);
+    mod.default(host.pi);
+    const models = host.models([...MODELS, "p/unlisted"]);
+    models.list = host.models(MODELS).list;
+    for (const command of ["add slow p/unlisted", "set slow p/a p/unlisted"]) {
+      await host.command.options.handler(command, host.mainCtx(models));
+      assert.equal(fs.readFileSync(file, "utf8"), bytes, command);
+      assert.deepEqual(pools(), original, command);
+    }
     assert.equal(host.notified.filter(([, type]) => type === "error").length, 2);
   });
 
