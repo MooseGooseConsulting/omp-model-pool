@@ -1,4 +1,4 @@
-﻿// Catalog helpers for the interactive `/model-pool` pickers.
+// Catalog helpers for the interactive `/model-pool` pickers.
 //
 // Everything here is pure (the one file read is `readOmpAgentConfig`) and has
 // no dependency beyond Node built-ins, so the extension stays loadable without
@@ -13,6 +13,7 @@
 //   * the thinking ladder offered for a slot is the model's own.
 
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 
 /** Minimal structural model: only the fields the pickers read. */
@@ -163,8 +164,45 @@ function parseFlowMapKeys(body: string): string[] {
   return keys;
 }
 
+/** `~` and `~/...` expanded to the home directory, the way OMP expands scope prefixes. */
+function expandTilde(prefix: string): string {
+  if (prefix === "~") return os.homedir();
+  if (prefix.startsWith("~/") || prefix.startsWith("~\\")) return path.join(os.homedir(), prefix.slice(2));
+  return prefix;
+}
+
+/** True when `cwd` is the scope prefix or one of its subdirectories (OMP's lexical rule). */
+export function cwdWithinScope(prefix: string, cwd: string): boolean {
+  const base = path.resolve(expandTilde(prefix));
+  const rel = path.relative(base, path.resolve(cwd));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+function stringList(value: unknown): string[] {
+  if (typeof value === "string") return value.trim().length > 0 ? [value.trim()] : [];
+  if (!Array.isArray(value)) return [];
+  return value.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim());
+}
+
+/**
+ * The models a path-scoped `enabledModels` entry contributes at `cwd`: none
+ * unless `cwd` is inside one of its `path`/`paths`/`pathPrefix`/`pathPrefixes`
+ * (an entry naming no prefix contributes nothing, as in OMP).
+ */
+function scopedEnabledModels(entry: Record<string, unknown>, cwd: string | undefined): string[] {
+  const prefixes = [
+    ...stringList(entry["path"]),
+    ...stringList(entry["paths"]),
+    ...stringList(entry["pathPrefix"]),
+    ...stringList(entry["pathPrefixes"]),
+  ];
+  if (cwd === undefined || prefixes.length === 0) return [];
+  if (!prefixes.some((prefix) => cwdWithinScope(prefix, cwd))) return [];
+  return [...stringList(entry["values"]), ...stringList(entry["items"]), ...stringList(entry["models"])];
+}
+
 /** Extract `modelRoles` and `enabledModels` from an already-parsed YAML object. */
-function extractFromParsedDoc(doc: unknown): OmpAgentConfig | undefined {
+function extractFromParsedDoc(doc: unknown, cwd?: string): OmpAgentConfig | undefined {
   if (doc === null || typeof doc !== "object" || Array.isArray(doc)) return undefined;
   const record = doc as Record<string, unknown>;
   const modelRoles: string[] = [];
@@ -185,12 +223,7 @@ function extractFromParsedDoc(doc: unknown): OmpAgentConfig | undefined {
         const cleaned = item.trim();
         if (cleaned.length > 0) enabledModels.push(cleaned);
       } else if (item !== null && typeof item === "object" && !Array.isArray(item)) {
-        const nested = (item as Record<string, unknown>)["models"];
-        if (Array.isArray(nested)) {
-          for (const entry of nested) {
-            if (typeof entry === "string" && entry.trim().length > 0) enabledModels.push(entry.trim());
-          }
-        }
+        enabledModels.push(...scopedEnabledModels(item as Record<string, unknown>, cwd));
       }
     }
   }
@@ -198,11 +231,11 @@ function extractFromParsedDoc(doc: unknown): OmpAgentConfig | undefined {
 }
 
 /** Try Bun's built-in YAML 1.2 parser when running inside OMP (Bun). */
-function tryBunYamlParse(text: string): OmpAgentConfig | undefined {
+function tryBunYamlParse(text: string, cwd?: string): OmpAgentConfig | undefined {
   const bun = (globalThis as { Bun?: { YAML?: { parse?: (input: string) => unknown } } }).Bun;
   if (typeof bun?.YAML?.parse !== "function") return undefined;
   try {
-    return extractFromParsedDoc(bun.YAML.parse(text));
+    return extractFromParsedDoc(bun.YAML.parse(text), cwd);
   } catch {
     return undefined;
   }
@@ -236,7 +269,7 @@ function findFlowClose(text: string, openCh: "[" | "{", closeCh: "]" | "}"): num
 }
 
 /** Pure-JS fallback parser for `modelRoles` and `enabledModels` in `config.yml`. */
-function parseOmpAgentConfigFallback(text: string): OmpAgentConfig {
+function parseOmpAgentConfigFallback(text: string, cwd?: string): OmpAgentConfig {
   const modelRoles: string[] = [];
   const enabledModels: string[] = [];
   let hasEnabledModels = false;
@@ -248,6 +281,28 @@ function parseOmpAgentConfigFallback(text: string): OmpAgentConfig {
   const pushRole = (rawName: string): void => {
     const name = rawName.trim().replace(/^@/, "").trim();
     if (name.length > 0 && !modelRoles.includes(name)) modelRoles.push(name);
+  };
+
+  // A path-scoped `enabledModels` item (`- path: ~/work` + `models: [...]`):
+  // its fields are collected until the item ends, then applied only when
+  // `cwd` is inside one of its prefixes.
+  let scoped: { dashIndent: number; fields: Record<string, string[]>; listKey?: string | undefined } | undefined;
+  const scopedField = (target: NonNullable<typeof scoped>, key: string, rest: string): void => {
+    const list = (target.fields[key] ??= []);
+    target.listKey = undefined;
+    if (rest.length === 0) target.listKey = key;
+    else if (rest.startsWith("[")) {
+      const closeIdx = findFlowClose(rest, "[", "]");
+      if (closeIdx >= 0) list.push(...splitFlowItems(rest.slice(1, closeIdx)));
+    } else {
+      const value = cleanScalar(rest);
+      if (value.length > 0) list.push(value);
+    }
+  };
+  const flushScoped = (): void => {
+    if (scoped === undefined) return;
+    enabledModels.push(...scopedEnabledModels(scoped.fields, cwd));
+    scoped = undefined;
   };
 
   for (const rawLine of text.split(/\r?\n/)) {
@@ -276,14 +331,34 @@ function parseOmpAgentConfigFallback(text: string): OmpAgentConfig {
 
     const indent = noComment.length - noComment.trimStart().length;
 
+    // Lines nested inside a path-scoped item belong to that item.
+    if (scoped !== undefined && section === "enabledModels" && indent > scoped.dashIndent) {
+      const nestedItem = noComment.match(/^\s*-\s+(.*)$/);
+      if (nestedItem !== null) {
+        if (scoped.listKey !== undefined) {
+          const value = cleanScalar(nestedItem[1] as string);
+          if (value.length > 0) (scoped.fields[scoped.listKey] ??= []).push(value);
+        }
+        continue;
+      }
+      const field = noComment.match(/^\s*([A-Za-z_][\w-]*)\s*:\s*(.*)$/);
+      if (field !== null) scopedField(scoped, field[1] as string, (field[2] as string).trim());
+      continue;
+    }
+    flushScoped();
+
     // Valid YAML allows 0-indented sequence items (`enabledModels:\n- p/a`).
     // Handle them BEFORE checking for a new top-level key at indent 0.
     if (section === "enabledModels") {
-      const seqItem = noComment.match(/^\s*-\s+(.*)$/);
+      const seqItem = noComment.match(/^(\s*)-\s+(.*)$/);
       if (seqItem !== null) {
-        const body = (seqItem[1] as string).trim();
-        // Skip path-scoped object headers (`- path: ...`) rather than treating them as model globs.
-        if (!/^[A-Za-z_][\w-]*\s*:/.test(body)) {
+        const body = (seqItem[2] as string).trim();
+        const field = body.match(/^([A-Za-z_][\w-]*)\s*:\s*(.*)$/);
+        if (field !== null) {
+          // A path-scoped object item, not a model glob.
+          scoped = { dashIndent: (seqItem[1] as string).length, fields: {} };
+          scopedField(scoped, field[1] as string, (field[2] as string).trim());
+        } else {
           const value = cleanScalar(body);
           if (value.length > 0) enabledModels.push(value);
         }
@@ -343,15 +418,20 @@ function parseOmpAgentConfigFallback(text: string): OmpAgentConfig {
       if (name !== undefined) pushRole(name);
     }
   }
+  flushScoped();
   return { modelRoles, enabledModels, hasEnabledModels };
 }
 
-/** Parse the two keys the pickers need out of an OMP `config.yml` document. */
-export function parseOmpAgentConfig(text: string): OmpAgentConfig {
-  return tryBunYamlParse(text) ?? parseOmpAgentConfigFallback(text);
+/**
+ * Parse the two keys the pickers need out of an OMP `config.yml` document.
+ * Path-scoped `enabledModels` entries apply only when `cwd` is inside their
+ * scope; without a `cwd` they are left out.
+ */
+export function parseOmpAgentConfig(text: string, cwd?: string): OmpAgentConfig {
+  return tryBunYamlParse(text, cwd) ?? parseOmpAgentConfigFallback(text, cwd);
 }
 
-function readSingleConfigFile(file: string): OmpAgentConfig {
+function readSingleConfigFile(file: string, cwd?: string): OmpAgentConfig {
   let text: string;
   try {
     text = fs.readFileSync(file, "utf8");
@@ -365,7 +445,7 @@ function readSingleConfigFile(file: string): OmpAgentConfig {
     };
   }
   try {
-    return parseOmpAgentConfig(text);
+    return parseOmpAgentConfig(text, cwd);
   } catch (err) {
     return {
       modelRoles: [],
@@ -380,10 +460,11 @@ function readSingleConfigFile(file: string): OmpAgentConfig {
  * Missing or unreadable files fail open (recording a diagnostic `note` when unreadable).
  */
 export function readOmpAgentConfig(agentDir: string, cwd?: string): OmpAgentConfig {
-  const base = readSingleConfigFile(path.join(agentDir, "config.yml"));
-  if (cwd === undefined || cwd.trim().length === 0) return base;
-  const projectFile = path.join(cwd, ".omp", "config.yml");
-  const project = readSingleConfigFile(projectFile);
+  const scopeCwd = cwd === undefined || cwd.trim().length === 0 ? undefined : cwd;
+  const base = readSingleConfigFile(path.join(agentDir, "config.yml"), scopeCwd);
+  if (scopeCwd === undefined) return base;
+  const projectFile = path.join(scopeCwd, ".omp", "config.yml");
+  const project = readSingleConfigFile(projectFile, scopeCwd);
   const modelRoles = [...base.modelRoles];
   for (const r of project.modelRoles) if (!modelRoles.includes(r)) modelRoles.push(r);
   const enabledModels = project.hasEnabledModels ? project.enabledModels : base.enabledModels;
@@ -557,17 +638,18 @@ const RE_AT_ROUTE_ONLY = new RegExp(`^(.+?)@(${ROUTE_PATTERN})$`);
 const RE_PLAIN_COLON = /^(.+?):([A-Za-z][A-Za-z0-9]*)$/;
 
 /**
- * Map a suffix token to a canonical thinking level (case-insensitive exact match
- * or unique >=2-char prefix, plus `"auto"`). Returns `undefined` if unrecognized
- * or ambiguous.
+ * Map a suffix token to a canonical thinking level (exact match or unique
+ * >=2-char prefix, plus `"auto"`). Case-sensitive, like rotation's own
+ * grammar: `HIGH` is not a level, so it is reported instead of being saved and
+ * then silently ignored. Returns `undefined` if unrecognized or ambiguous.
  */
 export function canonicalEffortToken(token: string): string | undefined {
-  const lowered = token.trim().toLowerCase();
-  if (lowered.length === 0) return undefined;
-  if (lowered === "auto") return "auto";
-  if (ALL_THINKING_LEVELS.includes(lowered)) return lowered;
-  if (lowered.length < 2) return undefined;
-  const matches = ALL_THINKING_LEVELS.filter((level) => level.startsWith(lowered));
+  const trimmed = token.trim();
+  if (trimmed.length === 0) return undefined;
+  if (trimmed === "auto") return "auto";
+  if (ALL_THINKING_LEVELS.includes(trimmed)) return trimmed;
+  if (trimmed.length < 2) return undefined;
+  const matches = ALL_THINKING_LEVELS.filter((level) => level.startsWith(trimmed));
   return matches.length === 1 ? matches[0] : undefined;
 }
 
@@ -659,8 +741,18 @@ export function findInvalidThinkingSuffix(selector: string, resolvedIdentity: st
       if (plain !== null) token = plain[2];
     }
   }
-  if (token === undefined) return undefined;
+  if (token === undefined) {
+    // Any other trailing `:suffix` (`p/a:123`) is one OMP drops with a warning,
+    // unless it is part of the literal id the selector resolved to.
+    const colon = trimmed.lastIndexOf(":");
+    if (colon < 0) return undefined;
+    const tail = trimmed.slice(colon + 1).split("@")[0] as string;
+    if (tail.length === 0 || tail.includes("/")) return undefined;
+    token = tail;
+  }
   if (resolvedIdentity.endsWith(`:${token}`)) return undefined;
+  const bare = resolvedIdentity.slice(resolvedIdentity.indexOf("/") + 1);
+  if (trimmed === bare) return undefined;
   return canonicalEffortToken(token) === undefined ? token : undefined;
 }
 
@@ -728,31 +820,44 @@ function normalizeRevision(text: string): string {
   return text.toLowerCase().replace(/(\d)\.(\d)/g, "$1-$2");
 }
 
+/** OMP treats a scope pattern as a glob only when it has `*`, `?` or `[`. */
 function isGlobPattern(pattern: string): boolean {
-  return /[*?[\]{}]/.test(pattern);
+  return /[*?[]/.test(pattern);
 }
 
 /**
  * Keep only the models `enabledModels` allows, the way OMP's `/model` picker
- * does. An empty pattern list means no filter. `resolveAlias` expands
- * `@role` / `pi/<role>` patterns.
+ * does. An empty pattern list means no filter. `resolve` is the host's model
+ * resolver: it expands `@role` / `pi/<role>` patterns and resolves every
+ * non-glob pattern the way OMP does (exact, then fuzzy), falling back to exact
+ * and revision-normalized matching when the host cannot resolve it.
  */
 export function filterByEnabledModels(
   models: readonly CatalogModel[],
   patterns: readonly string[],
-  resolveAlias?: (pattern: string) => CatalogModel | undefined,
+  resolve?: (pattern: string) => CatalogModel | undefined,
 ): EnabledFilterResult {
   if (patterns.length === 0) return { models: [...models], filtered: false };
   const allowed = new Set<CatalogModel>();
+  const addResolved = (pattern: string): boolean => {
+    const hit = resolve?.(pattern);
+    const target = hit === undefined || hit === null ? "" : identityOf(hit);
+    if (target.length === 0) return false;
+    let added = false;
+    for (const m of models) {
+      if (identityOf(m) === target) {
+        allowed.add(m);
+        added = true;
+      }
+    }
+    return added;
+  };
   for (const pattern of patterns) {
     if (pattern.startsWith("@") || pattern.startsWith("pi/")) {
-      const hit = resolveAlias?.(pattern);
-      if (hit !== undefined) {
-        const target = identityOf(hit);
-        for (const m of models) if (identityOf(m) === target) allowed.add(m);
-      }
+      addResolved(pattern);
       continue;
     }
+    if (!isGlobPattern(pattern) && addResolved(pattern)) continue;
     let matched = matchPattern(models, pattern);
     if (matched.length === 0) {
       const { base, level } = stripThinkingSuffix(pattern);
@@ -811,6 +916,11 @@ const KIND_ROLES = new Map<string, readonly string[]>([
   ["judge", ["chat", "judge", "tiny"]],
 ]);
 
+/** The model kinds a role accepts (`["chat"]` for every ordinary chat role). */
+export function roleAcceptedKinds(role: string): readonly string[] {
+  return KIND_ROLES.get(role.trim().replace(/^@/, "")) ?? ["chat"];
+}
+
 /** Models a role may use: chat models for chat roles, the role's own kind(s) otherwise. */
 export function filterModelsForRole(models: readonly CatalogModel[], role: string): CatalogModel[] {
   const key = role.trim().replace(/^@/, "");
@@ -818,7 +928,7 @@ export function filterModelsForRole(models: readonly CatalogModel[], role: strin
   return models.filter((m) => {
     const kind = modelKindOf(m);
     if (accepted.includes(kind)) return true;
-    if (key === "web" && kind === "chat" && m.webSearch !== undefined) return true;
+    if (key === "web" && kind === "chat" && Boolean(m.webSearch)) return true;
     return false;
   });
 }

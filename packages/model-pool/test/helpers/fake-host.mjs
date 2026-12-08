@@ -1,4 +1,4 @@
-﻿// Fake OMP host for the `/model-pool` command surface.
+// Fake OMP host for the `/model-pool` command surface.
 //
 // Mirrors the structural contract `src/index.ts` depends on: `pi.on`,
 // `pi.setModel`, `pi.logger`, an optional `pi.registerCommand`, and a
@@ -79,7 +79,7 @@ export function makeModels(available, currentSpec, roles = {}) {
     const want = String(text ?? "").trim();
     if (!want || want.startsWith("@")) return undefined;
     // Exact literal identities only: the row whose `provider/id` equals the
-    // whole selector, or â€” when the selector itself is bare â€” the row whose
+    // whole selector, or — when the selector itself is bare — the row whose
     // bare id equals it. A selector that names a route never falls back to its
     // tail, so a listed colon-tier id (`p/x:free`) resolves as the whole
     // literal and its tail is never mistaken for a bare id.

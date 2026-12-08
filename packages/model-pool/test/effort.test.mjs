@@ -229,6 +229,24 @@ describe("effort: call order and accepted spellings", () => {
     assert.deepEqual(calls, ["setModel:p/b:high"]);
   });
 
+  it("applies an effort appended to a literal id that already ends in that level", async () => {
+    // `p/b:high:high` names the literal `b:high` row (base `p/b:high`) and asks
+    // for `high` on top of it; only the bare `p/b:high` spelling is literal.
+    const literalRows = [{ provider: "p", id: "b:high" }];
+    const { calls } = await rotate(["p/b:high:high"], {
+      rows: literalRows,
+      startModel: "p/b:high",
+      exact: { "p/b:high:high": "p/b:high" },
+    });
+    assert.deepEqual(calls, ["setModel:p/b:high", "setThinkingLevel:high"]);
+  });
+
+  it("leaves effort alone for a bare literal id with a colon suffix", async () => {
+    const literalRows = [{ provider: "p", id: "b:high" }];
+    const { calls } = await rotate(["b:high"], { rows: literalRows, startModel: "p/b:high" });
+    assert.deepEqual(calls, ["setModel:p/b:high"]);
+  });
+
   it("leaves a literal :free id untouched and sets no level", async () => {
     // `:free` is not a thinking level on any ladder: the literal id owns the
     // whole colon suffix, so no effort request and no warning is invented.

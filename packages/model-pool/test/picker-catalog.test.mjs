@@ -565,4 +565,124 @@ describe("review regressions", () => {
     await host.command.options.handler("move empty 1 2", ctx);
     assert.ok(!host.notified.some(([msg]) => msg.includes("1 to 0")), "never prints 1 to 0 for empty roles");
   });
+
+  it("applies path-scoped enabledModels only inside their directory", () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "omp-scope-"));
+    try {
+      const priv = path.join(base, "private");
+      const pub = path.join(base, "public");
+      fs.mkdirSync(path.join(priv, "sub"), { recursive: true });
+      fs.mkdirSync(pub);
+      const yml = [
+        "enabledModels:",
+        "  - p/a",
+        `  - path: ${JSON.stringify(priv)}`,
+        "    models:",
+        "      - p/b",
+        `  - paths: [${JSON.stringify(path.join(base, "elsewhere"))}]`,
+        "    models: [p/c]",
+        "",
+      ].join("\n");
+      // Pure-JS fallback (no Bun under node --test) and a parsed object document.
+      assert.deepEqual(catalog.parseOmpAgentConfig(yml, path.join(priv, "sub")).enabledModels, ["p/a", "p/b"]);
+      assert.deepEqual(catalog.parseOmpAgentConfig(yml, pub).enabledModels, ["p/a"]);
+      assert.deepEqual(catalog.parseOmpAgentConfig(yml).enabledModels, ["p/a"], "no cwd: scoped entries stay out");
+      fs.writeFileSync(path.join(base, "config.yml"), yml);
+      assert.deepEqual(catalog.readOmpAgentConfig(base, priv).enabledModels, ["p/a", "p/b"]);
+      assert.deepEqual(catalog.readOmpAgentConfig(base, pub).enabledModels, ["p/a"]);
+      assert.equal(catalog.cwdWithinScope(priv, path.join(priv, "sub")), true);
+      assert.equal(catalog.cwdWithinScope(priv, `${priv}-other`), false);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("matches thinking suffixes case-sensitively, like rotation", () => {
+    assert.equal(catalog.canonicalEffortToken("high"), "high");
+    assert.equal(catalog.canonicalEffortToken("hi"), "high");
+    assert.equal(catalog.canonicalEffortToken("HIGH"), undefined);
+    assert.equal(catalog.findInvalidThinkingSuffix("p/a:HIGH", "p/a"), "HIGH");
+  });
+
+  it("rejects a numeric suffix unless it is part of the resolved literal id", () => {
+    assert.equal(catalog.findInvalidThinkingSuffix("p/a:123", "p/a"), "123");
+    assert.equal(catalog.findInvalidThinkingSuffix("p/a:123", "p/a:123"), undefined);
+    assert.equal(catalog.findInvalidThinkingSuffix("ollama/qwen3:8b", "ollama/qwen3:8b"), undefined);
+    assert.equal(catalog.findInvalidThinkingSuffix("qwen3:8b", "ollama/qwen3:8b"), undefined);
+  });
+
+  it("keeps webSearch: false models out of the web role", () => {
+    const rows = [row("p", "a", { webSearch: false }), row("p", "b", { webSearch: true })];
+    assert.deepEqual(catalog.filterModelsForRole(rows, "web").map((m) => m.id), ["b"]);
+  });
+
+  it("resolves non-glob enabledModels entries with the host resolver (fuzzy), globs locally", () => {
+    const rows = [row("p", "chat-standard"), row("p", "other")];
+    const resolve = (spec) => (spec === "chat-stand" ? rows[0] : undefined);
+    assert.deepEqual(catalog.filterByEnabledModels(rows, ["chat-stand"], resolve).models.map((m) => m.id), ["chat-standard"]);
+    assert.deepEqual(catalog.filterByEnabledModels(rows, ["p/oth*"], resolve).models.map((m) => m.id), ["other"]);
+    assert.deepEqual(catalog.filterByEnabledModels(rows, ["p/other"]).models.map((m) => m.id), ["other"], "exact without a resolver");
+  });
+
+  it("validates each fallback alternative's thinking suffix on its own", async () => {
+    const host = createFakeHost();
+    mod.default(host.pi, { pools: { slow: ["p/a"] } });
+    // OMP resolves a comma list to its first resolvable alternative; the fake
+    // host resolves single selectors only, so split here the way OMP does.
+    const base = host.models(["p/a", "p/b"]);
+    const models = {
+      ...base,
+      resolve: (spec) => {
+        for (const part of String(spec).split(",")) {
+          const hit = base.resolve(part.trim());
+          if (hit !== undefined) return hit;
+        }
+        return undefined;
+      },
+    };
+    const ctx = host.mainCtx(models);
+    await host.command.options.handler("set slow p/a:bogus,p/b", ctx);
+    assert.deepEqual({ ...mod.getPools() }, { slow: ["p/a"] }, "an invalid suffix on the first alternative is refused");
+    assert.ok(host.notified.some(([msg, type]) => type === "error" && msg.includes('invalid thinking level "bogus"')));
+    await host.command.options.handler("set slow p/a:high,p/b", ctx);
+    assert.deepEqual({ ...mod.getPools() }, { slow: ["p/a:high,p/b"] }, "a valid fallback list is kept intact");
+  });
+
+  it("offers New role\u2026 only when the host can take typed input", async () => {
+    fs.writeFileSync(path.join(agentDir, "model-pool.json"), JSON.stringify({ pools: {} }));
+    const host = createFakeHost();
+    mod.default(host.pi);
+    host.pushSelect("Back");
+    const ui = { ...host.ui, input: undefined };
+    await host.command.options.handler("edit", host.mainCtx(host.models(["p/a"]), { ui }));
+    const labels = labelsOf(host.calls.select[0]);
+    assert.ok(!labels.includes("New role\u2026"), "no text input: no New role action");
+    assert.ok(labels.includes("@default"), "built-in roles stay selectable");
+  });
+
+  it("explains that a model-kind role cannot be filled from the chat-only model list", async () => {
+    fs.writeFileSync(path.join(agentDir, "model-pool.json"), JSON.stringify({ pools: {} }));
+    const host = createFakeHost();
+    mod.default(host.pi);
+    host.pushSelect("Add model\u2026");
+    host.pushSelect("Back");
+    host.pushSelect("Back");
+    await host.command.options.handler("edit image", host.mainCtx(host.models(["p/a"])));
+    assert.ok(host.notified.some(([msg]) => msg.includes("chat models only") && msg.includes("@image")));
+  });
+
+  it("changes the thinking level of a bare literal colon id (b:high) without losing the literal", async () => {
+    fs.writeFileSync(path.join(agentDir, "model-pool.json"), JSON.stringify({ pools: { slow: ["b:high"] } }));
+    const host = createFakeHost();
+    mod.default(host.pi);
+    const models = host.models([row("p", "b:high", { reasoning: true, thinking: { efforts: ["low", "high"] } })]);
+    host.pushSelect("Change thinking level\u2026");
+    host.pushSelect("1. b:high");
+    host.pushSelect("low");
+    host.pushSelect("Back");
+    host.pushSelect("Back");
+    await host.command.options.handler("edit slow", host.mainCtx(models));
+    const saved = JSON.parse(fs.readFileSync(path.join(agentDir, "model-pool.json"), "utf8"));
+    assert.deepEqual(saved, { pools: { slow: ["b:high:low"] } });
+  });
 });

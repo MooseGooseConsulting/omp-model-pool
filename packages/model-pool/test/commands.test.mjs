@@ -414,17 +414,19 @@ describe("/model-pool edit", () => {
     assert.match(host.calls.select[1][0], /Role pools/);
     // The chooser's options are labelled objects, not sentinel strings.
     const chooserOptions = host.calls.select[1][1];
+    const labels = chooserOptions.map((item) => item?.label ?? item);
     assert.deepEqual(
-      chooserOptions.map((item) => item?.label ?? item),
+      labels.slice(-2),
       ["New role…", "Back"],
-      "the chooser offers the editor's built-in actions",
+      "the chooser ends with the editor's built-in actions",
     );
-    assert.ok(
-      !chooserOptions.some(
-        (item) => `${item?.label ?? ""}${item?.description ?? ""}${item?.value ?? ""}`.includes("@slow"),
-      ),
-      "the chooser offers no deleted role",
-    );
+    // OMP's built-in roles are listed even without `modelRoles` in config.yml,
+    // so a fresh profile never has to type `default` or `slow`.
+    for (const role of ["@default", "@slow", "@plan", "@judge"]) {
+      assert.ok(labels.includes(role), `${role} is offered on a fresh profile`);
+    }
+    const slow = chooserOptions.find((item) => item?.label === "@slow");
+    assert.equal(slow?.description, "no pool yet", "the deleted role keeps no pool");
   });
 
   it("removes the final slot only after confirmation, returning to a chooser without the role", async () => {
@@ -439,10 +441,8 @@ describe("/model-pool edit", () => {
     assert.equal(host.calls.confirm.length, 1, "removing the final slot confirms first");
     assert.equal(host.calls.select.length, 3, "the editor returns to the role chooser");
     const [, , chooser] = host.calls.select;
-    assert.ok(
-      !chooser[1].some((item) => `${item?.value ?? ""}${item?.label ?? ""}`.includes("slow")),
-      "the removed role is not offered again",
-    );
+    const slow = chooser[1].find((item) => item?.label === "@slow");
+    assert.equal(slow?.description, "no pool yet", "the removed role is left without a pool");
   });
 
   it("reopens the existing role when the delete confirmation is declined", async () => {

@@ -35,6 +35,8 @@ import {
   OMP_BUILTIN_ROLES,
   filterByEnabledModels,
   filterModelsForRole,
+  modelKindOf,
+  roleAcceptedKinds,
   findInvalidThinkingSuffix,
   formatSlotWithEffort,
   parseSlotEffort,
@@ -141,6 +143,28 @@ function canonicalThinkingLevel(token: string): ThinkingLevelLike | undefined {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+/** Provider part of a `provider/id` identity; `""` when there is none. */
+function identityProvider(identity: string): string {
+  const slash = identity.indexOf("/");
+  return slash < 0 ? "" : identity.slice(0, slash);
+}
+
+/** Id part of a `provider/id` identity. */
+function identityId(identity: string): string {
+  return identity.slice(identity.indexOf("/") + 1);
+}
+
+/**
+ * Does `selector` name `model` by its literal id, either as `provider/id` or as
+ * the bare id? Then any `:suffix` in it is part of the id, not an effort.
+ */
+function namesModelLiterally(selector: string, model: ModelLike): boolean {
+  const wanted = selector.trim().toLowerCase();
+  const identity = modelIdentity(model).toLowerCase();
+  if (identity.length === 0) return false;
+  return wanted === identity || wanted === identityId(identity);
+}
+
 /** Route slugs after `@` in a selector: slash-separated alphanumeric/hyphen words. */
 const ROUTE_PATTERN = "[A-Za-z0-9-]+(?:/[A-Za-z0-9-]+)*";
 
@@ -217,18 +241,32 @@ function resolveExplicitThinking(
   // request on an alias applies even when the alias resolves to an id that
   // already ends in the level.
   if (!first.alternative.startsWith("@")) {
-    // Only an id that literally carries the suffix (`p/model:high` resolving to
-    // a row whose id is `model:high`) means the writer did not ask for effort.
-    // A name that merely ends in the level word (`p/b-high`) is still an
-    // explicit `:high` request, because nobody types that suffix by accident.
-    // The colon is what keeps `b-high:high` applying (`b-high` ends in
-    // `-high`, not `:high`), while a prefix token (`b:hi`) resolving to a
-    // literal `b:high` row is suppressed by the canonical-level check.
+    // A selector that names a literal id exactly (`p/b:high` or bare `b:high`
+    // for a row whose id is `b:high`) carries no effort request.
+    if (namesModelLiterally(first.alternative, { provider: identityProvider(first.identity), id: identityId(first.identity) })) {
+      return {};
+    }
+    // When the resolved id itself ends in the level, the suffix is an explicit
+    // request only if the selector without it still names that model:
+    // `p/b:high:high` (base `p/b:high`) applies `high`, while a prefix token
+    // `p/b:hi` resolving to a literal `b:high` row (base `p/b`, another model)
+    // does not. A name that merely ends in the level word (`p/b-high`) is
+    // still an explicit `:high` request — `-high` is not `:high`.
     if (
       first.identity.endsWith(`:${token}`) ||
       (canonical !== undefined && first.identity.endsWith(`:${canonical}`))
-    )
-      return {};
+    ) {
+      const parsed = parseSlotEffort(first.alternative);
+      const base = parsed.route !== undefined ? `${parsed.base}@${parsed.route}` : parsed.base;
+      if (base === first.alternative) return {};
+      let baseModel: ModelLike | undefined;
+      try {
+        baseModel = models.resolve(base);
+      } catch {
+        baseModel = undefined;
+      }
+      if (baseModel === undefined || baseModel === null || modelIdentity(baseModel) !== first.identity) return {};
+    }
   }
   if (canonical !== undefined) return { level: canonical };
   if (token === "auto") return { autoExplicit: true };
@@ -2605,20 +2643,31 @@ function curateModels(
 ): { models: ModelLike[]; reason: string } {
   const config = readOmpAgentConfig(ompAgentDir(), ctx.cwd);
   if (config.note !== undefined) notifyUser(ctx, `model-pool: ${config.note}`, "warning");
-  const enabled = filterByEnabledModels(models, config.enabledModels, (pattern) => {
+  // OMP's `enabledModels` scope restricts chat models only; judge, search,
+  // image and speech models stay available for their roles.
+  const chat = models.filter((m) => modelKindOf(m) === "chat");
+  const enabled = filterByEnabledModels(chat, config.enabledModels, (pattern) => {
     try {
       return ctx.models?.resolve(pattern) ?? undefined;
     } catch {
       return undefined;
     }
   });
-  const forRole = filterModelsForRole(enabled.models, role);
+  const allowed = new Set<ModelLike>(enabled.models);
+  const visible = models.filter((m) => modelKindOf(m) !== "chat" || allowed.has(m));
+  const forRole = filterModelsForRole(visible, role);
   let reason = "";
   if (forRole.length === 0) {
-    reason =
-      enabled.filtered && enabled.models.length === 0
-        ? `none of the ${models.length} authenticated models is allowed by enabledModels in config.yml`
-        : `no enabled model is usable for @${role}`;
+    const kinds = roleAcceptedKinds(role);
+    if (!kinds.includes("chat") && !models.some((m) => kinds.includes(modelKindOf(m)))) {
+      // `ctx.models.list()` returns OMP's chat catalog only, so a model-kind
+      // role cannot be filled from here.
+      reason = `OMP gives extensions its chat models only, so no ${kinds.join("/")} model can be picked for @${role} here; assign @${role} in /model instead`;
+    } else if (enabled.filtered && enabled.models.length === 0) {
+      reason = `none of the ${chat.length} authenticated chat models is allowed by enabledModels in config.yml`;
+    } else {
+      reason = `no enabled model is usable for @${role}`;
+    }
   }
   return { models: forRole, reason };
 }
@@ -2830,9 +2879,7 @@ async function runPoolEditor(ctx: ExtensionContextLike, initialRole?: string): P
       if (agentConfig.note !== undefined) notifyUser(ctx, `model-pool: ${agentConfig.note}`, "warning");
       const roleNames = [...agentConfig.modelRoles];
       for (const name of Object.keys(pools)) if (!roleNames.includes(name)) roleNames.push(name);
-      if (agentConfig.modelRoles.length > 0) {
-        for (const name of OMP_BUILTIN_ROLES) if (!roleNames.includes(name)) roleNames.push(name);
-      }
+      for (const name of OMP_BUILTIN_ROLES) if (!roleNames.includes(name)) roleNames.push(name);
       const items: { label: string; description?: string; value: string }[] = roleNames.map((name) => {
         const count = pools[name]?.length ?? 0;
         return {
@@ -2841,7 +2888,11 @@ async function runPoolEditor(ctx: ExtensionContextLike, initialRole?: string): P
           value: name,
         };
       });
-      items.push({ label: "New role…", description: "create a role pool", value: NEW_ROLE_VALUE });
+      // A custom role name has to be typed; hosts without a text input only
+      // get the selectable roles above.
+      if (typeof ctx.ui?.input === "function") {
+        items.push({ label: "New role…", description: "create a role pool", value: NEW_ROLE_VALUE });
+      }
       items.push({ label: "Back", description: "close the editor", value: BACK_VALUE });
       const picked = await pickLabeled(ctx, `Role pools — ${describeSource()}`, items);
       if (picked === undefined || picked === BACK_VALUE) return;
@@ -3006,7 +3057,7 @@ async function runPoolEditor(ctx: ExtensionContextLike, initialRole?: string): P
       } catch {
         slotModel = undefined;
       }
-      const isLiteralId = slotModel !== undefined && slotModel !== null && modelIdentity(slotModel) === slot;
+      const isLiteralId = slotModel !== undefined && slotModel !== null && namesModelLiterally(slot, slotModel);
       const { base, route, level: currentLevel } = parseSlotEffort(slot, isLiteralId);
       let model: ModelLike = slotModel ?? {};
       if (slotModel === undefined || slotModel === null) {
@@ -3210,14 +3261,21 @@ async function runScriptedEdit(
       return;
     }
     for (const selector of selectors) {
-      let resolved: ModelLike | undefined;
-      try {
-        resolved = ctx.models?.resolve(selector);
-      } catch {
-        resolved = undefined;
+      // Each fallback alternative is resolved on its own, so `p/a:bogus,p/b`
+      // is judged by what `p/a:bogus` resolves to, not by `p/b`.
+      let invalidToken: string | undefined;
+      for (const alternative of selector.split(",").map((part) => part.trim())) {
+        if (alternative.length === 0) continue;
+        let resolved: ModelLike | undefined;
+        try {
+          resolved = ctx.models?.resolve(alternative);
+        } catch {
+          resolved = undefined;
+        }
+        const resolvedId = resolved === undefined || resolved === null ? "" : modelIdentity(resolved);
+        invalidToken = findInvalidThinkingSuffix(alternative, resolvedId);
+        if (invalidToken !== undefined) break;
       }
-      const resolvedId = resolved === undefined || resolved === null ? "" : modelIdentity(resolved);
-      const invalidToken = findInvalidThinkingSuffix(selector, resolvedId);
       if (invalidToken !== undefined) {
         emit(
           pi,
