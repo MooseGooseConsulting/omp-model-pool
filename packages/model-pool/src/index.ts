@@ -31,6 +31,17 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import {
+  OMP_BUILTIN_ROLES,
+  filterByEnabledModels,
+  filterModelsForRole,
+  findInvalidThinkingSuffix,
+  formatSlotWithEffort,
+  parseSlotEffort,
+  readOmpAgentConfig,
+  thinkingChoicesForModel,
+} from "./catalog.js";
+
 // ---------------------------------------------------------------------------
 // Minimal structural types (kept local so the extension stays zero-dependency
 // and loadable without installing OMP packages).
@@ -2474,8 +2485,6 @@ const COMMAND_NAME = "model-pool";
 /** Sentinel option values; not valid role names (they contain no word characters). */
 const NEW_ROLE_VALUE = "::new-role::";
 const BACK_VALUE = "::back::";
-/** Above this many models, ask for a substring before showing the list. */
-const MODEL_FILTER_THRESHOLD = 12;
 
 /** Best-effort notification: a broken UI must never break a command or a spawn. */
 function notifyUser(ctx: ExtensionContextLike, message: string, type?: "info" | "warning" | "error"): void {
@@ -2497,9 +2506,9 @@ function isMainAgent(ctx: ExtensionContextLike): boolean {
   return ctx.agent?.kind === "main";
 }
 
-/** Does the host expose the interactive dialogs the commands need? */
+/** Does the host expose the interactive selector the commands need? */
 function hasInteractiveUI(ctx: ExtensionContextLike): boolean {
-  return ctx.hasUI !== false && typeof ctx.ui?.select === "function" && typeof ctx.ui?.input === "function";
+  return ctx.hasUI !== false && typeof ctx.ui?.select === "function";
 }
 
 /** Is the session currently streaming? An unknown answer counts as not busy. */
@@ -2579,25 +2588,91 @@ function currentModelIdentity(ctx: ExtensionContextLike): string {
   }
 }
 
-/** Pick one model from the authenticated list, with an optional substring filter. */
-async function chooseModel(ctx: ExtensionContextLike, models: ModelLike[], title: string): Promise<string | undefined> {
-  let candidates = models;
-  if (candidates.length > MODEL_FILTER_THRESHOLD) {
-    const filter = await inputDialog(ctx, "Filter models", "substring, empty for all");
-    if (filter === undefined) return undefined;
-    const needle = filter.trim().toLowerCase();
-    if (needle.length > 0) {
-      candidates = candidates.filter((m) => modelIdentity(m).toLowerCase().includes(needle));
-      if (candidates.length === 0) {
-        notifyUser(ctx, `model-pool: no model matches "${filter.trim()}"`, "warning");
-        return undefined;
-      }
+/** Directory holding OMP's `config.yml` for the active profile. */
+function ompAgentDir(): string {
+  return agentDir();
+}
+
+/**
+ * The models a picker offers, following OMP's own `/model` rules: only the
+ * authenticated models `config.yml`'s `enabledModels` allows, and only the kind
+ * the role uses (chat models for chat roles). `reason` explains an empty list.
+ */
+function curateModels(
+  ctx: ExtensionContextLike,
+  models: ModelLike[],
+  role: string,
+): { models: ModelLike[]; reason: string } {
+  const config = readOmpAgentConfig(ompAgentDir(), ctx.cwd);
+  if (config.note !== undefined) notifyUser(ctx, `model-pool: ${config.note}`, "warning");
+  const enabled = filterByEnabledModels(models, config.enabledModels, (pattern) => {
+    try {
+      return ctx.models?.resolve(pattern) ?? undefined;
+    } catch {
+      return undefined;
     }
+  });
+  const forRole = filterModelsForRole(enabled.models, role);
+  let reason = "";
+  if (forRole.length === 0) {
+    reason =
+      enabled.filtered && enabled.models.length === 0
+        ? `none of the ${models.length} authenticated models is allowed by enabledModels in config.yml`
+        : `no enabled model is usable for @${role}`;
+  }
+  return { models: forRole, reason };
+}
+
+/**
+ * Pick one model. The list is the curated set (see `curateModels`) shown in
+ * OMP's own selector, which already filters as you type, so there is no
+ * separate filter prompt. Returns the chosen model row.
+ */
+async function chooseModel(
+  ctx: ExtensionContextLike,
+  models: ModelLike[],
+  title: string,
+  role = "default",
+): Promise<ModelLike | undefined> {
+  const curated = curateModels(ctx, models, role);
+  if (curated.models.length === 0) {
+    notifyUser(ctx, `model-pool: ${curated.reason}`, "warning");
+    return undefined;
   }
   const currentId = currentModelIdentity(ctx);
-  const items = candidates.map((m) => {
+  const items = curated.models.map((m) => {
     const id = modelIdentity(m);
-    return id === currentId ? { label: id, description: "current", value: id } : { label: id, value: id };
+    const name = typeof m.name === "string" && m.name.length > 0 && m.name !== m.id ? m.name : undefined;
+    const parts = [name, id === currentId ? "current" : undefined].filter((p): p is string => p !== undefined);
+    return parts.length === 0
+      ? { label: id, value: m }
+      : { label: id, description: parts.join(" · "), value: m };
+  });
+  return pickLabeled(ctx, title, items);
+}
+
+/**
+ * Pick the thinking level for one slot from the model's own ladder.
+ * `skipped` is true when the model does not reason (nothing to choose);
+ * `undefined` means the dialog was cancelled.
+ */
+async function chooseThinkingLevel(
+  ctx: ExtensionContextLike,
+  model: ModelLike,
+  title: string,
+  currentLevel?: string,
+  markCurrent = false,
+): Promise<{ level: string | undefined } | undefined> {
+  const choices = thinkingChoicesForModel(model);
+  if (choices === undefined) return { level: undefined };
+  const items = choices.map((choice) => {
+    const isCurrent = markCurrent && choice.value === currentLevel;
+    const description = [choice.description, isCurrent ? "current" : undefined]
+      .filter((p): p is string => p !== undefined)
+      .join(" · ");
+    return description.length === 0
+      ? { label: choice.label, value: { level: choice.value } }
+      : { label: choice.label, description, value: { level: choice.value } };
   });
   return pickLabeled(ctx, title, items);
 }
@@ -2677,11 +2752,12 @@ async function runModelPicker(pi: ExtensionApiLike, ctx: ExtensionContextLike): 
     return;
   }
   const currentId = currentModelIdentity(ctx);
-  const chosen = await chooseModel(
+  const chosenModel = await chooseModel(
     ctx,
     models,
     "Switch current model (changes this conversation; may affect prompt caching)",
   );
+  const chosen = chosenModel === undefined ? undefined : modelIdentity(chosenModel);
   if (chosen === undefined) {
     notifyUser(ctx, "model-pool: cancelled", "info");
     return;
@@ -2747,16 +2823,34 @@ async function runPoolEditor(ctx: ExtensionContextLike, initialRole?: string): P
       // completed deletion — so the next role entry announces a fresh summary.
       announcedRole = "";
       const pools = getPools();
-      const items: { label: string; description?: string; value: string }[] = Object.keys(pools).map((name) => {
+      // Roles come from OMP's configured `modelRoles`, any existing pools, and
+      // OMP's built-in role ids (selectable, never typed); roles without a pool
+      // are clearly marked.
+      const agentConfig = readOmpAgentConfig(ompAgentDir(), ctx.cwd);
+      if (agentConfig.note !== undefined) notifyUser(ctx, `model-pool: ${agentConfig.note}`, "warning");
+      const roleNames = [...agentConfig.modelRoles];
+      for (const name of Object.keys(pools)) if (!roleNames.includes(name)) roleNames.push(name);
+      if (agentConfig.modelRoles.length > 0) {
+        for (const name of OMP_BUILTIN_ROLES) if (!roleNames.includes(name)) roleNames.push(name);
+      }
+      const items: { label: string; description?: string; value: string }[] = roleNames.map((name) => {
         const count = pools[name]?.length ?? 0;
-        return { label: `@${name}`, description: `${count} ${count === 1 ? "entry" : "entries"}`, value: name };
+        return {
+          label: `@${name}`,
+          description: count === 0 ? "no pool yet" : `${count} ${count === 1 ? "entry" : "entries"}`,
+          value: name,
+        };
       });
       items.push({ label: "New role…", description: "create a role pool", value: NEW_ROLE_VALUE });
       items.push({ label: "Back", description: "close the editor", value: BACK_VALUE });
       const picked = await pickLabeled(ctx, `Role pools — ${describeSource()}`, items);
       if (picked === undefined || picked === BACK_VALUE) return;
       if (picked === NEW_ROLE_VALUE) {
-        const name = await inputDialog(ctx, "New role name", "for example: slow (a leading @ is optional)");
+        const name = await inputDialog(
+          ctx,
+          "New role name (for example: slow; a leading @ is optional)",
+          "for example: slow (a leading @ is optional)",
+        );
         if (name === undefined) continue;
         const key = normalizeRoleKey(name);
         if (key.length === 0) {
@@ -2795,6 +2889,7 @@ async function runPoolEditor(ctx: ExtensionContextLike, initialRole?: string): P
       items.push({ label: "Remove entry…", value: "remove" });
       items.push({ label: "Move earlier…", value: "earlier" });
       items.push({ label: "Move later…", value: "later" });
+      items.push({ label: "Change thinking level…", description: "set a slot's effort", value: "thinking" });
       items.push({ label: "Delete pool", description: "remove the role entirely", value: "delete" });
     }
     items.push({ label: "Back", description: "choose another role", value: "back" });
@@ -2816,13 +2911,35 @@ async function runPoolEditor(ctx: ExtensionContextLike, initialRole?: string): P
         notifyUser(ctx, "model-pool: no authenticated models are available", "warning");
         continue;
       }
-      const chosen = await chooseModel(ctx, models, `Add a model to @${role}`);
-      if (chosen === undefined) continue;
+      const chosenModel = await chooseModel(ctx, models, `Add a model to @${role}`, role);
+      if (chosenModel === undefined) continue;
+      const chosenId = modelIdentity(chosenModel);
+      const level = await chooseThinkingLevel(ctx, chosenModel, `Thinking level for ${chosenId}`);
+      if (level === undefined) continue;
+      // Never strip a literal `:suffix` from `chosenId` (e.g. `p/b:high` with Default).
+      const chosen = formatSlotWithEffort(chosenId, level.level);
       // The dialog may outlive the snapshot: re-resolve against the live registry
       // so a model that lost authentication while the picker was open is not
       // saved and then reported as added.
       if (filterAvailable([chosen], ctx.models).eligible[0] !== true) {
         notifyUser(ctx, `model-pool: ${chosen} is no longer authenticated; not added to @${role}`, "warning");
+        continue;
+      }
+      // Guard against reverse collision: e.g. picking `p/b` + `high` -> `p/b:high`
+      // when another registered row has literal id `p/b:high`.
+      let resolvedAfter: ModelLike | undefined;
+      try {
+        resolvedAfter = ctx.models?.resolve(chosen);
+      } catch {
+        resolvedAfter = undefined;
+      }
+      const resolvedId = resolvedAfter === undefined || resolvedAfter === null ? "" : modelIdentity(resolvedAfter);
+      if (resolvedId.length > 0 && resolvedId !== chosenId) {
+        notifyUser(
+          ctx,
+          `model-pool: ${chosen} resolves to ${resolvedId} instead of ${chosenId}; not added to @${role}`,
+          "warning",
+        );
         continue;
       }
       const outcome = await savePoolEdit(role, [...pool, chosen], revision);
@@ -2872,6 +2989,71 @@ async function runPoolEditor(ctx: ExtensionContextLike, initialRole?: string): P
       next[target] = moved;
       const outcome = await savePoolEdit(role, next, revision);
       reportEditOutcome(ctx, outcome, `moved ${moved} to slot ${target + 1}`);
+      continue;
+    }
+
+    if (action === "thinking") {
+      const index = await pickSlot(ctx, `Change the thinking level of which entry of @${role}?`, pool);
+      if (index === undefined) continue;
+      const slot = pool[index] as string;
+      if (slot.includes(",")) {
+        notifyUser(ctx, "model-pool: that slot is a fallback list; edit it with /model-pool set", "warning");
+        continue;
+      }
+      let slotModel: ModelLike | undefined;
+      try {
+        slotModel = ctx.models?.resolve(slot);
+      } catch {
+        slotModel = undefined;
+      }
+      const isLiteralId = slotModel !== undefined && slotModel !== null && modelIdentity(slotModel) === slot;
+      const { base, route, level: currentLevel } = parseSlotEffort(slot, isLiteralId);
+      let model: ModelLike = slotModel ?? {};
+      if (slotModel === undefined || slotModel === null) {
+        try {
+          model = ctx.models?.resolve(base) ?? {};
+        } catch {
+          model = {};
+        }
+      }
+      if (thinkingChoicesForModel(model) === undefined) {
+        notifyUser(ctx, `model-pool: ${base} does not support configurable thinking levels`, "warning");
+        continue;
+      }
+      const level = await chooseThinkingLevel(ctx, model, `Thinking level for ${base}`, currentLevel, true);
+      if (level === undefined) continue;
+      const updated = formatSlotWithEffort(base, level.level, route);
+      if (updated === slot) {
+        notifyUser(ctx, `model-pool: slot ${index + 1} is already ${slot}`, "info");
+        continue;
+      }
+      if (filterAvailable([updated], ctx.models).eligible[0] !== true) {
+        notifyUser(ctx, `model-pool: ${updated} is not authenticated; slot ${index + 1} was not changed`, "warning");
+        continue;
+      }
+      const targetId = modelIdentity(model);
+      if (targetId.length > 0) {
+        let resolvedUpdated: ModelLike | undefined;
+        try {
+          resolvedUpdated = ctx.models?.resolve(updated);
+        } catch {
+          resolvedUpdated = undefined;
+        }
+        const resolvedId =
+          resolvedUpdated === undefined || resolvedUpdated === null ? "" : modelIdentity(resolvedUpdated);
+        if (resolvedId.length > 0 && resolvedId !== targetId) {
+          notifyUser(
+            ctx,
+            `model-pool: ${updated} resolves to ${resolvedId} instead of ${targetId}; slot ${index + 1} was not changed`,
+            "warning",
+          );
+          continue;
+        }
+      }
+      const next = [...pool];
+      next[index] = updated;
+      const outcome = await savePoolEdit(role, next, revision);
+      reportEditOutcome(ctx, outcome, `slot ${index + 1} of @${role} is now ${updated}`);
       continue;
     }
 
@@ -2962,9 +3144,148 @@ function runHelp(pi: ExtensionApiLike, ctx: ExtensionContextLike): void {
       "  status         show the active configuration and pools",
       "  doctor         per-entry authentication diagnosis (read-only)",
       "  help           show this help",
+      "",
+      "Scripting subcommands (for agents; people use the menu above):",
+      "  add <role> <selector>          append one model, e.g. add slow openai/gpt-x:high",
+      "  set <role> <selector>...       replace the pool with these models, in order",
+      "  remove <role> <slot>           remove slot number <slot> (1-based)",
+      "  move <role> <from> <to>        move a slot to a new position (1-based)",
+      "  delete <role>                  remove the role's pool",
     ].join("\n"),
     "info",
   );
+}
+
+/**
+ * Scripting subcommands (`add`, `set`, `remove`, `move`, `delete`): the same
+ * edits the menu makes, for agents that cannot drive dialogs. They share the
+ * menu's guards (main session, editable source) and its validator, and save
+ * through the same `savePoolEdit`.
+ */
+async function runScriptedEdit(
+  pi: ExtensionApiLike,
+  ctx: ExtensionContextLike,
+  command: string,
+  args: string[],
+): Promise<void> {
+  if (!isMainAgent(ctx)) {
+    emit(pi, ctx, `${command}: editing pools is available in the main session only`, "warning");
+    return;
+  }
+  if (editMode() === "disabled") {
+    emit(pi, ctx, `${command}: pool editing is disabled — ${describeSource()}`, "warning");
+    return;
+  }
+  const role = normalizeRoleKey(args[0] ?? "");
+  if (role.length === 0) {
+    emit(pi, ctx, `${command}: a role name is required (see /model-pool help)`, "warning");
+    return;
+  }
+  const pool = getPools()[role] ?? [];
+  const slotNumber = (text: string | undefined): number | undefined => {
+    const n = Number(text);
+    return Number.isInteger(n) && n >= 1 && n <= pool.length ? n - 1 : undefined;
+  };
+  const unauthenticated = (selectors: string[]): string[] => {
+    const availability = filterAvailable(selectors, ctx.models);
+    return selectors.filter((_, i) => availability.eligible[i] !== true);
+  };
+  let next: string[] | null;
+  let done: string;
+
+  if (command === "add" || command === "set") {
+    const selectors = args.slice(1);
+    if (selectors.length === 0 || (command === "add" && selectors.length !== 1)) {
+      emit(
+        pi,
+        ctx,
+        command === "add" ? "add: usage is add <role> <selector>" : "set: usage is set <role> <selector>...",
+        "warning",
+      );
+      return;
+    }
+    const bad = unauthenticated(selectors);
+    if (bad.length > 0) {
+      emit(pi, ctx, `${command}: not an authenticated model: ${bad.join(", ")}; nothing was saved`, "error");
+      return;
+    }
+    for (const selector of selectors) {
+      let resolved: ModelLike | undefined;
+      try {
+        resolved = ctx.models?.resolve(selector);
+      } catch {
+        resolved = undefined;
+      }
+      const resolvedId = resolved === undefined || resolved === null ? "" : modelIdentity(resolved);
+      const invalidToken = findInvalidThinkingSuffix(selector, resolvedId);
+      if (invalidToken !== undefined) {
+        emit(
+          pi,
+          ctx,
+          `${command}: invalid thinking level "${invalidToken}" in ${selector}; nothing was saved`,
+          "error",
+        );
+        return;
+      }
+    }
+    next = command === "add" ? [...pool, ...selectors] : selectors;
+    done = command === "add" ? `added ${selectors[0] as string} to @${role} (slot ${next.length})` : `@${role} is now ${next.join(", ")}`;
+  } else if (command === "remove") {
+    if (args.length !== 2) {
+      emit(pi, ctx, "remove: usage is remove <role> <slot>", "warning");
+      return;
+    }
+    if (pool.length === 0) {
+      emit(pi, ctx, `remove: @${role} has no pool`, "warning");
+      return;
+    }
+    const index = slotNumber(args[1]);
+    if (index === undefined) {
+      emit(pi, ctx, `remove: slot must be a number from 1 to ${pool.length} for @${role}`, "warning");
+      return;
+    }
+    const remaining = pool.filter((_, i) => i !== index);
+    next = remaining.length === 0 ? null : remaining;
+    done = remaining.length === 0 ? `removed the last slot, so @${role} was deleted` : `removed slot ${index + 1} from @${role}`;
+  } else if (command === "move") {
+    if (args.length !== 3) {
+      emit(pi, ctx, "move: usage is move <role> <from> <to>", "warning");
+      return;
+    }
+    if (pool.length === 0) {
+      emit(pi, ctx, `move: @${role} has no pool`, "warning");
+      return;
+    }
+    const from = slotNumber(args[1]);
+    const to = slotNumber(args[2]);
+    if (from === undefined || to === undefined) {
+      emit(pi, ctx, `move: from and to must be numbers from 1 to ${pool.length} for @${role}`, "warning");
+      return;
+    }
+    const reordered = [...pool];
+    const [moved] = reordered.splice(from, 1);
+    reordered.splice(to, 0, moved as string);
+    next = reordered;
+    done = `moved ${moved as string} to slot ${to + 1} of @${role}`;
+  } else {
+    if (args.length !== 1) {
+      emit(pi, ctx, "delete: usage is delete <role>", "warning");
+      return;
+    }
+    if (pool.length === 0) {
+      emit(pi, ctx, `delete: @${role} has no pool`, "warning");
+      return;
+    }
+    next = null;
+    done = `deleted @${role}`;
+  }
+
+  const outcome = await savePoolEdit(role, next);
+  if (!outcome.ok) {
+    emit(pi, ctx, `${command}: ${outcome.error}`, "error");
+    return;
+  }
+  emit(pi, ctx, `${done}${outcome.runtimeOnly ? " (runtime-only; not written to disk)" : ""}`, "info");
 }
 
 /** The no-argument menu. */
@@ -3009,6 +3330,13 @@ async function dispatchCommand(pi: ExtensionApiLike, ctx: ExtensionContextLike, 
       return;
     case "help":
       runHelp(pi, ctx);
+      return;
+    case "add":
+    case "set":
+    case "remove":
+    case "move":
+    case "delete":
+      await runScriptedEdit(pi, ctx, command, rest);
       return;
     default:
       emit(pi, ctx, `unknown argument "${command}"; use /model-pool help`, "warning");

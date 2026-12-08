@@ -302,6 +302,7 @@ describe("/model-pool edit", () => {
     host.pushInput("slow");
     host.pushSelect("Add model…");
     host.pushSelect("p/a");
+    host.pushSelect("Default");
     await runCommand(host, "edit", host.mainCtx(models));
 
     assert.deepEqual(pools(), { slow: ["p/a"] });
@@ -349,6 +350,7 @@ describe("/model-pool edit", () => {
     mod.default(host.pi, { pools: { slow: ["p/a"] } });
     host.pushSelect("Add model…");
     host.pushSelect("p/b");
+    host.pushSelect("Default");
     await runCommand(host, "edit slow", host.mainCtx(host.models(["p/a", "p/b"])));
 
     assert.deepEqual(pools(), { slow: ["p/a", "p/b"] });
@@ -364,6 +366,7 @@ describe("/model-pool edit", () => {
     models.resolve = () => undefined;
     host.pushSelect("Add model…");
     host.pushSelect("p/b");
+    host.pushSelect("Default");
     await runCommand(host, "edit slow", host.mainCtx(models));
 
     assert.deepEqual(pools(), { slow: ["p/a"] }, "a model that lost authentication is not saved");
@@ -580,6 +583,7 @@ describe("/model-pool edit", () => {
 
     host.pushSelect("Add model…");
     host.pushSelect("p/b");
+    host.pushSelect("Default");
     await runCommand(host, "edit slow", host.mainCtx(host.models(["p/a", "p/b"])));
 
     assert.deepEqual(pools(), { slow: ["p/a", "p/b"] });
