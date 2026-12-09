@@ -133,14 +133,22 @@ const ensuredLogDirs = new Map<string, number>();
 /**
  * Per-directory append chains: concurrent fire-and-forget appends must not
  * race on the tracked byte count or rotation, so each append runs only after
- * the previous one for the same directory settles.
+ * the previous one for the same directory settles. The chain is bounded: past
+ * LOG_MAX_PENDING queued appends for a directory, new entries are dropped
+ * (logging is best-effort) so a stalled filesystem write cannot retain an
+ * unbounded number of pending line closures for the process lifetime.
  */
 const logChains = new Map<string, Promise<void>>();
+const logPending = new Map<string, number>();
+const LOG_MAX_PENDING = 16;
 
 function appendLog(agentDir: string, entry: Record<string, unknown>): void {
   const line = `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`;
   const logDir = path.join(agentDir, "search-guard");
   const logFile = path.join(logDir, "decisions.jsonl");
+  const pending = logPending.get(logDir) ?? 0;
+  if (pending >= LOG_MAX_PENDING) return;
+  logPending.set(logDir, pending + 1);
   const previous = logChains.get(logDir) ?? Promise.resolve();
   const current = previous.then(async () => {
     try {
@@ -163,9 +171,16 @@ function appendLog(agentDir: string, entry: Record<string, unknown>): void {
       ensuredLogDirs.set(logDir, written + Buffer.byteLength(line, "utf8"));
     } catch {
       // Logging failures must never break tool execution.
+    } finally {
+      const remaining = (logPending.get(logDir) ?? 1) - 1;
+      if (remaining > 0) logPending.set(logDir, remaining);
+      else logPending.delete(logDir);
     }
   });
   logChains.set(logDir, current);
+  void current.then(() => {
+    if (logChains.get(logDir) === current) logChains.delete(logDir);
+  });
 }
 
 export function buildJudgeRequest(toolName: string, input: Record<string, unknown>): JudgeRequest {
