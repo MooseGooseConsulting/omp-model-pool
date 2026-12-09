@@ -1543,10 +1543,19 @@ function refreshFromSource(pi: ExtensionApiLike): void {
  * still true, so re-creating a pool must not inherit an older edition's member.
  */
 function prunePinsForConfiguredPools(): void {
-  for (const [key, selector] of sessionPins) {
+  const keys = new Set<string>();
+  for (const key of sessionPins.keys()) keys.add(key);
+  for (const key of sessionAvoids.keys()) keys.add(key);
+  for (const key of pinPicks.keys()) keys.add(key);
+  for (const key of keys) {
     const separator = key.lastIndexOf("\u0000");
     const members = separator === -1 ? undefined : activeConfig.pools[key.slice(separator + 1)];
-    if (members === undefined || members.includes(selector) !== true) sessionPins.delete(key);
+    if (members === undefined) {
+      forgetPinKey(key);
+      continue;
+    }
+    const selector = sessionPins.get(key) ?? sessionAvoids.get(key);
+    if (selector !== undefined && members.includes(selector) !== true) forgetPinKey(key);
   }
 }
 
@@ -1713,6 +1722,13 @@ function syncPoolProvider(pi: ExtensionApiLike, models: ModelsQuery | undefined)
 /** Member chosen for a direct `pool/<name>` request, pinned per session so its cache survives. */
 const sessionPins = new Map<string, string>();
 
+/**
+ * Member a session's next pick must skip: the one behind its failed attempt.
+ * Kept only until that session's next successful pick (or its shutdown), so a
+ * shared cursor that happens to point back at the failed member cannot reuse it.
+ */
+const sessionAvoids = new Map<string, string>();
+
 /** One pin per session and pool; the separator keeps the two namespaces unambiguous. */
 function pinKey(sessionId: string, poolName: string): string {
   return `${sessionId}\u0000${poolName}`;
@@ -1721,9 +1737,21 @@ function pinKey(sessionId: string, poolName: string): string {
 /** Release every pin a closing session owns; other sessions keep theirs. */
 function forgetSessionPins(sessionId: string): void {
   const prefix = `${sessionId}\u0000`;
-  for (const key of sessionPins.keys()) {
-    if (key.startsWith(prefix)) sessionPins.delete(key);
-  }
+  const keys = new Set<string>();
+  for (const key of sessionPins.keys()) if (key.startsWith(prefix)) keys.add(key);
+  for (const key of sessionAvoids.keys()) if (key.startsWith(prefix)) keys.add(key);
+  for (const key of pinPicks.keys()) if (key.startsWith(prefix)) keys.add(key);
+  for (const key of keys) forgetPinKey(key);
+}
+
+/** Test-only: seed a direct-request pin without running a host stream. */
+export function __testSeedSessionPin(sessionId: string, poolName: string, selector: string): void {
+  sessionPins.set(pinKey(sessionId, poolName), selector);
+}
+
+/** Test-only: read one session's direct-request pin. */
+export function __testSessionPin(sessionId: string, poolName: string): string | undefined {
+  return sessionPins.get(pinKey(sessionId, poolName));
 }
 
 /** The active session's id, when the host exposes it. */
@@ -1752,22 +1780,33 @@ async function forwardTarget(poolName: string, sessionId: string | undefined): P
   }
   const sessionPinKey = sessionId === undefined ? undefined : pinKey(sessionId, poolName);
   const pinned = sessionPinKey === undefined ? undefined : sessionPins.get(sessionPinKey);
+  const avoid = sessionPinKey === undefined ? undefined : sessionAvoids.get(sessionPinKey);
   let selector = pinned !== undefined && availability.eligible[pool.indexOf(pinned)] === true ? pinned : undefined;
+  if (selector !== undefined && sessionPinKey !== undefined) sessionAvoids.delete(sessionPinKey);
   if (selector === undefined) {
     // Two first requests for one session can overlap before either stores a
     // pin; sharing one in-flight decision keeps them on the same member instead
-    // of streaming on two models at once.
+    // of streaming on two models at once. A failed member from the last attempt
+    // is skipped while another eligible member remains, even when the shared
+    // cursor would otherwise land on it again.
+    const pickAvailability = withoutMember(pool, availability.eligible, avoid);
     selector = await pickOnceForPin(sessionPinKey, async () => {
       const persistence = { enabled: activeConfig.persistCounters, stateFile: activeConfig.stateFile };
-      const pick = await enqueueRoleTurn(poolName, () => pickForPool(api, poolName, pool, availability, persistence));
+      const pick = await enqueueRoleTurn(poolName, () => pickForPool(api, poolName, pool, { ...availability, eligible: pickAvailability }, persistence));
       if (pick === undefined) throw new Error(`model-pool: no authenticated model available in pool "${poolName}"`);
       return pick.picked;
     });
+    if (sessionPinKey !== undefined) sessionAvoids.delete(sessionPinKey);
     safeLog(api, "info", `[model-pool] forwarding pool/${poolName} → ${selector}${sessionPinKey === undefined ? " (one-shot)" : " (pinned for this session)"}`);
   }
 
   const model = models.resolve(selector);
-  if (!model || model.provider === POOL_PROVIDER) throw new Error(`model-pool: ${selector} no longer resolves to a pool member`);
+  if (!model || model.provider === POOL_PROVIDER) {
+    // A registry that stopped resolving the chosen member must not keep the
+    // session pinned to it; the next request skips it too.
+    forgetFailedPin(poolName, sessionId, selector);
+    throw new Error(`model-pool: ${selector} no longer resolves to a pool member`);
+  }
   return { selector, model };
 }
 
@@ -1797,14 +1836,36 @@ async function pickOnceForPin(pinKey: string | undefined, pick: () => Promise<st
 }
 
 /**
+ * Forget one pin and its avoid. A pick already in flight may finish after this
+ * (a session shut down, or the member left the pool); its callback removes the
+ * pin it stores instead of resurrecting one for state that no longer applies.
+ */
+function forgetPinKey(key: string): void {
+  sessionPins.delete(key);
+  sessionAvoids.delete(key);
+  const pending = pinPicks.get(key);
+  if (pending === undefined) return;
+  pinPicks.delete(key);
+  void pending.then(
+    (selector) => {
+      if (sessionPins.get(key) === selector) sessionPins.delete(key);
+    },
+    () => undefined,
+  );
+}
+
+/**
  * Release a session's pin so the next request rotates instead of reusing the
- * member that just failed. Callers decide what counts as a failure; a caller
- * cancellation is not one (the member may still be healthy).
+ * member that just failed. The failed member is remembered as that session's
+ * next-pick exclusion, because the shared cursor may point straight back at it.
+ * Callers decide what counts as a failure; a caller cancellation is not one.
  */
 function forgetFailedPin(poolName: string, sessionId: string | undefined, selector: string | undefined): void {
   if (selector === undefined || sessionId === undefined) return;
   const key = pinKey(sessionId, poolName);
-  if (sessionPins.get(key) === selector) sessionPins.delete(key);
+  if (sessionPins.get(key) !== selector) return;
+  sessionPins.delete(key);
+  sessionAvoids.set(key, selector);
 }
 
 /**
@@ -1921,19 +1982,31 @@ function applyPoolChange(name: string, selectors: string[] | null): void {
   pruneDegradedForConfiguredPools();
 }
 
-/** Drop pins that name a member the pool no longer contains. */
+/** Drop pins and avoids that name a member the pool no longer contains. */
 function prunePinsForPool(poolName: string, members: string[]): void {
   const suffix = `\u0000${poolName}`;
-  for (const [key, selector] of sessionPins) {
-    if (key.endsWith(suffix) && members.includes(selector) !== true) sessionPins.delete(key);
+  const keys = new Set<string>();
+  for (const key of sessionPins.keys()) keys.add(key);
+  for (const key of sessionAvoids.keys()) keys.add(key);
+  for (const key of pinPicks.keys()) keys.add(key);
+  for (const key of keys) {
+    if (!key.endsWith(suffix)) continue;
+    const selector = sessionPins.get(key) ?? sessionAvoids.get(key);
+    // A pending pick has no selector yet; forget it too, so a pick that was
+    // already in flight cannot store a pin after this edit changed the pool.
+    if (selector === undefined || members.includes(selector) !== true) forgetPinKey(key);
   }
 }
 
-/** Drop every session's pin for one pool. */
+/** Drop every session's pin and avoid for one pool. */
 function forgetPins(poolName: string): void {
   const suffix = `\u0000${poolName}`;
-  for (const key of sessionPins.keys()) {
-    if (key.endsWith(suffix)) sessionPins.delete(key);
+  const keys = new Set<string>();
+  for (const key of sessionPins.keys()) keys.add(key);
+  for (const key of sessionAvoids.keys()) keys.add(key);
+  for (const key of pinPicks.keys()) keys.add(key);
+  for (const key of keys) {
+    if (key.endsWith(suffix)) forgetPinKey(key);
   }
 }
 
@@ -2301,6 +2374,28 @@ function filterAvailable(selectors: string[], models: ModelsQuery | undefined): 
     count++;
   }
   return { eligible, count, registryReadable: true };
+}
+
+/**
+ * A pick snapshot that skips one member, used to move a session off a member
+ * that just failed. If the excluded member is the only eligible one, the
+ * snapshot is returned unchanged: retrying it beats failing with no target.
+ */
+function withoutMember(pool: string[], eligible: boolean[], excluded: string | undefined): boolean[] {
+  if (excluded === undefined) return eligible;
+  const index = pool.indexOf(excluded);
+  if (index === -1 || eligible[index] !== true) return eligible;
+  let alternatives = 0;
+  for (let i = 0; i < eligible.length; i++) {
+    if (eligible[i] === true && i !== index) {
+      alternatives += 1;
+      break;
+    }
+  }
+  if (alternatives === 0) return eligible;
+  const narrowed = eligible.slice();
+  narrowed[index] = false;
+  return narrowed;
 }
 
 /**
