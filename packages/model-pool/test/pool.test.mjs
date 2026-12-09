@@ -2102,6 +2102,29 @@ function providersFor(providers, name) {
   return found;
 }
 
+describe("session pin lifecycle", () => {
+  it("releases a closing session's pins without requiring a session id", () => {
+    const { pi, handlers } = makeHarness();
+    mod.default(pi, { pools: { slow: ["p/a"] } });
+    assert.equal(typeof handlers.session_shutdown, "function", "a closing session must release its pin");
+    // Teardown is best-effort: a host without the optional session id, or one
+    // whose getter throws, must not turn a shutdown into an extension error.
+    assert.doesNotThrow(() => handlers.session_shutdown({ type: "session_shutdown" }, {}));
+    assert.doesNotThrow(() =>
+      handlers.session_shutdown(
+        { type: "session_shutdown" },
+        {
+          sessionManager: {
+            getSessionId: () => {
+              throw new Error("unavailable");
+            },
+          },
+        },
+      ),
+    );
+  });
+});
+
 describe("published pool model metadata", () => {
   it("prices a pool by its dearest member, so a paid call is never free", async () => {
     const { pi, handlers, providers } = makeHarness();

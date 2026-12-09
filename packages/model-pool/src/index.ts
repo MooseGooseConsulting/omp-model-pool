@@ -294,9 +294,10 @@ interface ExtensionContextLike {
   /**
    * Read-only session manager. `getHeader()` reports the session's creation
    * timestamp, which distinguishes a session this process created from one it
-   * loaded; `getEntries()` is the content fallback.
+   * loaded; `getEntries()` is the content fallback; `getSessionId()` names the
+   * session so cleanup handlers can release its state.
    */
-  sessionManager?: { getEntries?: () => unknown; getHeader?: () => unknown };
+  sessionManager?: { getEntries?: () => unknown; getHeader?: () => unknown; getSessionId?: () => unknown };
   /** Credential lookup for a resolved model; used to forward direct `pool/<name>` requests. */
   modelRegistry?: { getApiKey?: (model: ModelLike, sessionId?: string) => Promise<string | undefined> };
   cwd?: string;
@@ -318,6 +319,8 @@ interface ProviderModelDefinition {
 interface StreamOptionsLike {
   sessionId?: string;
   apiKey?: string;
+  /** Aborts when the caller cancels the turn; a cancelled request did not fail. */
+  signal?: { aborted?: boolean };
   [key: string]: unknown;
 }
 
@@ -348,6 +351,10 @@ interface ExtensionApiLike {
   on(
     event: "session_start",
     handler: (event: SessionStartEvent, ctx: ExtensionContextLike) => void | Promise<void>,
+  ): void;
+  on(
+    event: "session_shutdown",
+    handler: (event: { type: "session_shutdown" }, ctx: ExtensionContextLike) => void | Promise<void>,
   ): void;
   on(event: string, handler: (...args: never[]) => unknown): void;
   /**
@@ -579,6 +586,7 @@ function applyNormalized(normalized: ReturnType<typeof normalizeConfig>): void {
   activeConfig.maxFallbacks = normalized.maxFallbacks;
   activeConfig.stateFile = normalized.stateFile;
   prunePinsForConfiguredPools();
+  pruneDegradedForConfiguredPools();
 }
 
 /**
@@ -1542,6 +1550,14 @@ function prunePinsForConfiguredPools(): void {
   }
 }
 
+/** Drop degraded cursors belonging to a role the active configuration no longer has. */
+function pruneDegradedForConfiguredPools(): void {
+  for (const key of persistDegraded.keys()) {
+    const separator = key.lastIndexOf("\u0000");
+    if (separator === -1 || activeConfig.pools[key.slice(separator + 1)] === undefined) persistDegraded.delete(key);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The `pool` provider: one model per pool, so pools are chosen in OMP's own
 // model picker and role settings.
@@ -1697,6 +1713,29 @@ function syncPoolProvider(pi: ExtensionApiLike, models: ModelsQuery | undefined)
 /** Member chosen for a direct `pool/<name>` request, pinned per session so its cache survives. */
 const sessionPins = new Map<string, string>();
 
+/** One pin per session and pool; the separator keeps the two namespaces unambiguous. */
+function pinKey(sessionId: string, poolName: string): string {
+  return `${sessionId}\u0000${poolName}`;
+}
+
+/** Release every pin a closing session owns; other sessions keep theirs. */
+function forgetSessionPins(sessionId: string): void {
+  const prefix = `${sessionId}\u0000`;
+  for (const key of sessionPins.keys()) {
+    if (key.startsWith(prefix)) sessionPins.delete(key);
+  }
+}
+
+/** The active session's id, when the host exposes it. */
+function contextSessionId(ctx: ExtensionContextLike): string | undefined {
+  try {
+    const id = ctx.sessionManager?.getSessionId?.();
+    return typeof id === "string" && id.length > 0 ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Choose the real model for a direct `pool/<name>` request. A session keeps its
  * first pick while that member stays eligible; a request without a session id
@@ -1711,20 +1750,20 @@ async function forwardTarget(poolName: string, sessionId: string | undefined): P
   if (availability.count === 0 || models === undefined || api === undefined) {
     throw new Error(`model-pool: no authenticated model available in pool "${poolName}"`);
   }
-  const pinKey = sessionId === undefined ? undefined : `${sessionId}\u0000${poolName}`;
-  const pinned = pinKey === undefined ? undefined : sessionPins.get(pinKey);
+  const sessionPinKey = sessionId === undefined ? undefined : pinKey(sessionId, poolName);
+  const pinned = sessionPinKey === undefined ? undefined : sessionPins.get(sessionPinKey);
   let selector = pinned !== undefined && availability.eligible[pool.indexOf(pinned)] === true ? pinned : undefined;
   if (selector === undefined) {
     // Two first requests for one session can overlap before either stores a
     // pin; sharing one in-flight decision keeps them on the same member instead
     // of streaming on two models at once.
-    selector = await pickOnceForPin(pinKey, async () => {
+    selector = await pickOnceForPin(sessionPinKey, async () => {
       const persistence = { enabled: activeConfig.persistCounters, stateFile: activeConfig.stateFile };
       const pick = await enqueueRoleTurn(poolName, () => pickForPool(api, poolName, pool, availability, persistence));
       if (pick === undefined) throw new Error(`model-pool: no authenticated model available in pool "${poolName}"`);
       return pick.picked;
     });
-    safeLog(api, "info", `[model-pool] forwarding pool/${poolName} → ${selector}${pinKey === undefined ? " (one-shot)" : " (pinned for this session)"}`);
+    safeLog(api, "info", `[model-pool] forwarding pool/${poolName} → ${selector}${sessionPinKey === undefined ? " (one-shot)" : " (pinned for this session)"}`);
   }
 
   const model = models.resolve(selector);
@@ -1758,6 +1797,17 @@ async function pickOnceForPin(pinKey: string | undefined, pick: () => Promise<st
 }
 
 /**
+ * Release a session's pin so the next request rotates instead of reusing the
+ * member that just failed. Callers decide what counts as a failure; a caller
+ * cancellation is not one (the member may still be healthy).
+ */
+function forgetFailedPin(poolName: string, sessionId: string | undefined, selector: string | undefined): void {
+  if (selector === undefined || sessionId === undefined) return;
+  const key = pinKey(sessionId, poolName);
+  if (sessionPins.get(key) === selector) sessionPins.delete(key);
+}
+
+/**
  * The `pool` provider's transport: replay the request on one real member and
  * pass the member's stream through unchanged.
  *
@@ -1771,15 +1821,18 @@ function forwardPoolRequest(model: ModelLike, context: unknown, options?: Stream
   if (lib === undefined) {
     throw new Error("model-pool: the host stream module is not available, so pool/<name> cannot be called directly");
   }
+  const poolName = typeof model.id === "string" ? model.id : "";
+  const sessionId = options?.sessionId;
   const out = new lib.AssistantMessageEventStream();
   void (async () => {
+    let attempted: string | undefined;
     try {
-      const poolName = typeof model.id === "string" ? model.id : "";
       // A running session can outlive an edit to the pool file, so refresh
       // before picking: a removed member must not be reached again.
       refreshHost();
-      const target = await forwardTarget(poolName, options?.sessionId);
-      const apiKey = await hostRegistry?.getApiKey?.(target.model, options?.sessionId);
+      const target = await forwardTarget(poolName, sessionId);
+      attempted = target.selector;
+      const apiKey = await hostRegistry?.getApiKey?.(target.model, sessionId);
       if (apiKey === undefined || apiKey.length === 0) throw new Error(`model-pool: no credential for ${target.selector}`);
       let final: unknown;
       const forwarded: StreamOptionsLike = { ...options, apiKey };
@@ -1795,9 +1848,16 @@ function forwardPoolRequest(model: ModelLike, context: unknown, options?: Stream
       for await (const event of lib.streamSimple(target.model, context, forwarded)) {
         out.push(event);
         if (isDoneEvent(event)) final = event.message;
+        else if (isErrorEvent(event) && event.reason !== "aborted") {
+          forgetFailedPin(poolName, sessionId, target.selector);
+        }
       }
       out.end(final);
     } catch (err) {
+      const aborted =
+        options?.signal?.aborted === true ||
+        (err !== null && typeof err === "object" && (err as { name?: unknown }).name === "AbortError");
+      if (!aborted) forgetFailedPin(poolName, sessionId, attempted);
       out.fail(err);
     }
   })();
@@ -1809,6 +1869,12 @@ function isDoneEvent(event: unknown): event is { type: "done"; message: unknown 
   if (event === null || typeof event !== "object") return false;
   const record = event as Record<string, unknown>;
   return record.type === "done" && record.message !== null && typeof record.message === "object";
+}
+
+/** The member stream's terminal failure; `reason: "aborted"` means the caller cancelled. */
+function isErrorEvent(event: unknown): event is { type: "error"; reason: unknown } {
+  if (event === null || typeof event !== "object") return false;
+  return (event as Record<string, unknown>).type === "error";
 }
 
 /** Re-read the config file and re-register pool models from the last captured host. */
@@ -1839,9 +1905,10 @@ const RESERVED_FLAT_KEYS = new Set([
 ]);
 
 /**
- * Replace or delete one pool in memory without touching counters. Pins for the
- * pool are dropped: a pin describes a member of the pool as it was, and a
- * re-created pool must pick afresh rather than resume an older edition's member.
+ * Replace or delete one pool in memory without touching counters. Pins survive
+ * an edit that keeps their member (a reorder, or adding an unrelated entry), so
+ * a live session does not change models mid-conversation; removing the member,
+ * or deleting the pool, drops them.
  */
 function applyPoolChange(name: string, selectors: string[] | null): void {
   const pools: Record<string, string[]> = Object.create(null);
@@ -1849,7 +1916,17 @@ function applyPoolChange(name: string, selectors: string[] | null): void {
   if (selectors === null) delete pools[name];
   else pools[name] = [...selectors];
   activeConfig.pools = pools;
-  forgetPins(name);
+  if (selectors === null) forgetPins(name);
+  else prunePinsForPool(name, selectors);
+  pruneDegradedForConfiguredPools();
+}
+
+/** Drop pins that name a member the pool no longer contains. */
+function prunePinsForPool(poolName: string, members: string[]): void {
+  const suffix = `\u0000${poolName}`;
+  for (const [key, selector] of sessionPins) {
+    if (key.endsWith(suffix) && members.includes(selector) !== true) sessionPins.delete(key);
+  }
 }
 
 /** Drop every session's pin for one pool. */
@@ -3973,8 +4050,8 @@ function registerCommandSurface(pi: ExtensionApiLike): void {
 // ---------------------------------------------------------------------------
 
 /**
- * Extension factory: load configuration, register the `pool` provider and
- * both event handlers, then the optional command surface.
+ * Extension factory: load configuration, register the `pool` provider and the
+ * event handlers, then the optional command surface.
  *
  * Programmatic `options` are an unconditional replacement and are runtime-only.
  * Without options the environment/default source is loaded; when the factory is
@@ -4033,6 +4110,13 @@ export default function modelPoolExtension(pi: ExtensionApiLike, options?: Model
   pi.on("session_start", (event, ctx) =>
     handleSessionStart(pi, event as SessionStartEvent, ctx as ExtensionContextLike),
   );
+  // Direct-request pins are per session and otherwise live for the process
+  // lifetime; a closing session releases its own so the map cannot grow without
+  // bound across the sessions one process hosts.
+  pi.on("session_shutdown", (_event, ctx) => {
+    const sessionId = contextSessionId(ctx);
+    if (sessionId !== undefined) forgetSessionPins(sessionId);
+  });
 
   registerCommandSurface(pi);
 }
