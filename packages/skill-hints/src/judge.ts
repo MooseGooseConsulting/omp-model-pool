@@ -55,11 +55,25 @@ export function shortenDescription(description: string): string {
 export function formatScore(p: number): string {
   return (Math.round(p * 100) / 100).toFixed(2);
 }
+export function scoreBand(p: number): "strong" | "possible" {
+  return p >= 0.9 ? "strong" : "possible";
+}
 
-export function hintMessage(picked: readonly ScoredSkill[]): { message: CustomMessage } | undefined {
+export function servedLeadModel(result: Pick<JudgeResult, "provider" | "model">, selector: string): boolean {
+  const wanted = selector.trim().toLowerCase();
+  if (!wanted) return false;
+  if (wanted.includes("/")) return `${result.provider}/${result.model}`.toLowerCase() === wanted;
+  return result.model.toLowerCase() === wanted;
+}
+
+export function hintMessage(picked: readonly ScoredSkill[], showScores = false): { message: CustomMessage } | undefined {
   if (!picked.length) return;
-  const intro = "Skill hints: possibly relevant (match 0-1), not loaded. Read one if it fits; otherwise ignore.";
-  const blocks = picked.map(({ skill, p }) => `- ${skill.name} (match ${formatScore(p)}; read skill://${skill.name}): ${shortenDescription(skill.description)}`);
+  const intro = showScores
+    ? "Skill hints: possibly relevant (match 0-1), not loaded. Read one if it fits; otherwise ignore."
+    : "Skill hints: possibly relevant, not loaded. Read one if it fits; otherwise ignore.";
+  const blocks = picked.map(({ skill, p }) => showScores
+    ? `- ${skill.name} (match ${formatScore(p)}; read skill://${skill.name}): ${shortenDescription(skill.description)}`
+    : `- ${skill.name} (${scoreBand(p)} match; read skill://${skill.name}): ${shortenDescription(skill.description)}`);
   return { message: {
     customType: "skill-hint",
     display: true,
@@ -71,7 +85,7 @@ export function hintMessage(picked: readonly ScoredSkill[]): { message: CustomMe
 
 export type SpanAttributes = Record<string, string | number | string[]>;
 
-export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request: JudgeRequest, timeoutMs: number, outcome: Promise<SpanAttributes>): Promise<JudgeResult> {
+export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request: JudgeRequest, timeoutMs: number, outcome: Promise<SpanAttributes>, leadModel?: string): Promise<JudgeResult> {
   const deadline = performance.now() + timeoutMs;
   const signal = AbortSignal.timeout(timeoutMs);
   const checkDeadline = () => {
@@ -88,6 +102,7 @@ export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request:
     sessionModel: ctx.model,
     sessionId: ctx.sessionManager.getSessionId(),
     purpose: "skill-hints",
+    ...(leadModel !== undefined ? { leadModel } : {}),
     onUsage: journalJudgmentUsage(ctx.sessionManager),
     // Without this the host emits no `judgment` span, so the call is missing from exported traces.
     telemetry: {

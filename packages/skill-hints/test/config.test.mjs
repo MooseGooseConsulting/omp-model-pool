@@ -22,6 +22,16 @@ function write(reader, exclude) {
   return reader.read();
 }
 
+let writeStamp = 0;
+
+// Bump mtime on every write so successive payloads of equal size are not served from the reader cache.
+function writeConfig(reader, value) {
+  fs.writeFileSync(reader.path, typeof value === "string" ? value : JSON.stringify(value));
+  const when = new Date(Date.now() + 60_000 + ++writeStamp * 1000);
+  fs.utimesSync(reader.path, when, when);
+  return reader.read();
+}
+
 function notice(reader, skills) {
   const config = reader.read();
   const { excluded, unmatched } = splitCandidates(skills, config);
@@ -109,6 +119,76 @@ test("the match threshold defaults to 0.8 and can be set alone or with exclusion
     const broken = reader.read();
     assert.ok(broken.error, invalid);
     assert.equal(broken.threshold, 0.8, invalid);
+  }
+});
+
+test("the judge settings default to a 0.9 subagent threshold, no lead model, hidden scores, and a prefilter limit of 12", t => {
+  const reader = fixture(t);
+  const missing = reader.read();
+  assert.equal(missing.subagentThreshold, 0.9);
+  assert.equal(missing.judgeLeadModel, undefined);
+  assert.equal(missing.showScores, false);
+  assert.equal(missing.prefilterLimit, 12);
+  const empty = writeConfig(reader, {});
+  assert.equal(empty.subagentThreshold, 0.9);
+  assert.equal(empty.judgeLeadModel, undefined);
+  assert.equal(empty.showScores, false);
+  assert.equal(empty.prefilterLimit, 12);
+  const configured = writeConfig(reader, { subagentThreshold: 0.95, judgeLeadModel: "  google/gemini-decision-1  ", showScores: true, prefilterLimit: 0, exclude: ["tdd"] });
+  assert.equal(configured.error, undefined);
+  assert.equal(configured.subagentThreshold, 0.95);
+  assert.equal(configured.judgeLeadModel, "google/gemini-decision-1");
+  assert.equal(configured.showScores, true);
+  assert.equal(configured.prefilterLimit, 0);
+  assert.deepEqual(splitCandidates(catalog("tdd", "pdf"), configured).excluded, ["tdd"]);
+});
+
+test("the subagent match threshold accepts values above 0 up to 1 and rejects others", t => {
+  const reader = fixture(t);
+  for (const valid of [1, 0.5, 0.01]) {
+    assert.equal(writeConfig(reader, { subagentThreshold: valid }).subagentThreshold, valid, String(valid));
+  }
+  for (const invalid of ['{"subagentThreshold":0}', '{"subagentThreshold":1.1}', '{"subagentThreshold":-0.5}', '{"subagentThreshold":null}', '{"subagentThreshold":"0.9"}']) {
+    const broken = writeConfig(reader, invalid);
+    assert.match(broken.error, /subagentThreshold must be a number above 0 and at most 1/, invalid);
+    assert.equal(broken.subagentThreshold, 0.9, invalid);
+  }
+});
+
+test("the judge lead model is optional, stored trimmed, and rejects empty or non-string values", t => {
+  const reader = fixture(t);
+  assert.equal(writeConfig(reader, { exclude: ["tdd"] }).judgeLeadModel, undefined);
+  assert.equal(writeConfig(reader, { judgeLeadModel: "google/gemini-decision-1" }).judgeLeadModel, "google/gemini-decision-1");
+  assert.equal(writeConfig(reader, { judgeLeadModel: "\t anthropic/claude-opus-4-6 \n" }).judgeLeadModel, "anthropic/claude-opus-4-6");
+  for (const invalid of ['{"judgeLeadModel":""}', '{"judgeLeadModel":"   "}', '{"judgeLeadModel":123}', '{"judgeLeadModel":null}', '{"judgeLeadModel":true}', '{"judgeLeadModel":{}}']) {
+    const broken = writeConfig(reader, invalid);
+    assert.match(broken.error, /judgeLeadModel must be a non-empty string/, invalid);
+    assert.equal(broken.judgeLeadModel, undefined, invalid);
+  }
+});
+
+test("match scores default to hidden and reject non-boolean settings", t => {
+  const reader = fixture(t);
+  assert.equal(reader.read().showScores, false);
+  assert.equal(writeConfig(reader, { showScores: true }).showScores, true);
+  assert.equal(writeConfig(reader, { showScores: false }).showScores, false);
+  for (const invalid of ['{"showScores":"true"}', '{"showScores":1}', '{"showScores":null}']) {
+    const broken = writeConfig(reader, invalid);
+    assert.match(broken.error, /showScores must be true or false/, invalid);
+    assert.equal(broken.showScores, false, invalid);
+  }
+});
+
+test("the judge prefilter limit accepts integers from 0 to 100 and rejects others", t => {
+  const reader = fixture(t);
+  assert.equal(reader.read().prefilterLimit, 12);
+  for (const valid of [0, 1, 12, 100]) {
+    assert.equal(writeConfig(reader, { prefilterLimit: valid }).prefilterLimit, valid, String(valid));
+  }
+  for (const invalid of ['{"prefilterLimit":-1}', '{"prefilterLimit":101}', '{"prefilterLimit":1.5}', '{"prefilterLimit":"12"}', '{"prefilterLimit":null}']) {
+    const broken = writeConfig(reader, invalid);
+    assert.match(broken.error, /prefilterLimit must be an integer from 0 to 100/, invalid);
+    assert.equal(broken.prefilterLimit, 12, invalid);
   }
 });
 

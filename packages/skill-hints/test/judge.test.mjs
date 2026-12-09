@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as path from "node:path";
 import test from "node:test";
-import { buildRequest, hintMessage, invokedSkill, pick, shortenDescription } from "../dist/judge.js";
+import { buildRequest, hintMessage, invokedSkill, pick, scoreBand, servedLeadModel, shortenDescription } from "../dist/judge.js";
 
 function candidate(name, description = `Instructions for ${name}`) {
   return { name, description, filePath: `/skills/${name}/SKILL.md`, ref: `skill://${name}` };
@@ -92,6 +92,48 @@ test("hint uses short references for both loaded and external skills without cha
   const external = { name: "images", description: "Edit images.", filePath, ref: `${filePath}:raw` };
   const { message } = hintMessage([{ skill: pdf, p: 0.875 }, { skill: external, p: 0.75 }]);
   assert.equal(message.content, [
+    "Skill hints: possibly relevant, not loaded. Read one if it fits; otherwise ignore.",
+    "- pdf (possible match; read skill://pdf): Merge PDFs. More details.",
+    "- images (possible match; read skill://images): Edit images.",
+  ].join("\n"));
+  assert.deepEqual(message.details.skills, [
+    { name: "pdf", ref: "skill://pdf", p: 0.88 },
+    { name: "images", ref: `${filePath}:raw`, p: 0.75 },
+  ]);
+  assert.equal(hintMessage([]), undefined);
+});
+
+test("scoreBand marks 0.90 and above strong and everything below possible", () => {
+  assert.equal(scoreBand(1), "strong");
+  assert.equal(scoreBand(0.9), "strong");
+  assert.equal(scoreBand(0.8999), "possible");
+  assert.equal(scoreBand(0), "possible");
+});
+
+test("hintMessage renders score bands by default and keeps numeric details", () => {
+  const pdf = candidate("pdf", "Merge PDFs.");
+  const notes = candidate("notes", "Take notes.");
+  const images = candidate("images", "Edit images.");
+  const { message } = hintMessage([{ skill: pdf, p: 0.95 }, { skill: notes, p: 0.9 }, { skill: images, p: 0.85 }]);
+  assert.equal(message.content, [
+    "Skill hints: possibly relevant, not loaded. Read one if it fits; otherwise ignore.",
+    "- pdf (strong match; read skill://pdf): Merge PDFs.",
+    "- notes (strong match; read skill://notes): Take notes.",
+    "- images (possible match; read skill://images): Edit images.",
+  ].join("\n"));
+  assert.deepEqual(message.details.skills, [
+    { name: "pdf", ref: "skill://pdf", p: 0.95 },
+    { name: "notes", ref: "skill://notes", p: 0.9 },
+    { name: "images", ref: "skill://images", p: 0.85 },
+  ]);
+});
+
+test("hintMessage with showScores preserves the numeric rendering and details", () => {
+  const pdf = candidate("pdf", "Merge PDFs. More details.");
+  const filePath = path.resolve("external", "images", "SKILL.md");
+  const external = { name: "images", description: "Edit images.", filePath, ref: `${filePath}:raw` };
+  const { message } = hintMessage([{ skill: pdf, p: 0.875 }, { skill: external, p: 0.75 }], true);
+  assert.equal(message.content, [
     "Skill hints: possibly relevant (match 0-1), not loaded. Read one if it fits; otherwise ignore.",
     "- pdf (match 0.88; read skill://pdf): Merge PDFs. More details.",
     "- images (match 0.75; read skill://images): Edit images.",
@@ -100,5 +142,21 @@ test("hint uses short references for both loaded and external skills without cha
     { name: "pdf", ref: "skill://pdf", p: 0.88 },
     { name: "images", ref: `${filePath}:raw`, p: 0.75 },
   ]);
-  assert.equal(hintMessage([]), undefined);
+});
+
+test("servedLeadModel matches full provider/model and bare model selectors case-insensitively", () => {
+  const result = { provider: "google", model: "gemini-decision-1" };
+  assert.equal(servedLeadModel(result, "google/gemini-decision-1"), true);
+  assert.equal(servedLeadModel(result, "Google/Gemini-Decision-1"), true);
+  assert.equal(servedLeadModel(result, "  google/gemini-decision-1  "), true);
+  assert.equal(servedLeadModel(result, "gemini-decision-1"), true);
+  assert.equal(servedLeadModel(result, "GEMINI-DECISION-1"), true);
+  assert.equal(servedLeadModel({ provider: "openrouter", model: "gemini-decision-1" }, "gemini-decision-1"), true);
+  assert.equal(servedLeadModel({ provider: "openrouter", model: "gemini-decision-1" }, "google/gemini-decision-1"), false);
+  assert.equal(servedLeadModel(result, "anthropic/gemini-decision-1"), false);
+  assert.equal(servedLeadModel(result, "google/gemini-2.5-pro"), false);
+  assert.equal(servedLeadModel(result, "gemini-2.5-pro"), false);
+  assert.equal(servedLeadModel(result, "google/gemini-decision-1/extra"), false);
+  assert.equal(servedLeadModel(result, ""), false);
+  assert.equal(servedLeadModel(result, "   "), false);
 });

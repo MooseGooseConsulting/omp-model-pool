@@ -88,6 +88,7 @@ export interface JudgmentModule {
     sessionModel: ExtensionContext["model"];
     sessionId: string;
     purpose: string;
+    leadModel?: string;
     onUsage: ReturnType<JudgmentModule["journalJudgmentUsage"]>;
     telemetry?: {
       agent?: { id: string; name: string };
