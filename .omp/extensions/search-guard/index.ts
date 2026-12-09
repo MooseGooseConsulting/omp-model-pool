@@ -130,13 +130,20 @@ function readConfig(agentDir: string): SearchGuardConfig {
 const LOG_MAX_BYTES = 5 * 1024 * 1024;
 /** Log directories already created this process, mapped to bytes written (seeded from disk). */
 const ensuredLogDirs = new Map<string, number>();
+/**
+ * Per-directory append chains: concurrent fire-and-forget appends must not
+ * race on the tracked byte count or rotation, so each append runs only after
+ * the previous one for the same directory settles.
+ */
+const logChains = new Map<string, Promise<void>>();
 
 function appendLog(agentDir: string, entry: Record<string, unknown>): void {
   const line = `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`;
-  void (async () => {
+  const logDir = path.join(agentDir, "search-guard");
+  const logFile = path.join(logDir, "decisions.jsonl");
+  const previous = logChains.get(logDir) ?? Promise.resolve();
+  const current = previous.then(async () => {
     try {
-      const logDir = path.join(agentDir, "search-guard");
-      const logFile = path.join(logDir, "decisions.jsonl");
       if (!ensuredLogDirs.has(logDir)) {
         await mkdir(logDir, { recursive: true });
         let size = 0;
@@ -157,7 +164,8 @@ function appendLog(agentDir: string, entry: Record<string, unknown>): void {
     } catch {
       // Logging failures must never break tool execution.
     }
-  })();
+  });
+  logChains.set(logDir, current);
 }
 
 export function buildJudgeRequest(toolName: string, input: Record<string, unknown>): JudgeRequest {
