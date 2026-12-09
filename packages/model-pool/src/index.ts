@@ -1822,36 +1822,35 @@ async function pickOnceForPin(pinKey: string | undefined, pick: () => Promise<st
   if (pinKey === undefined) return pick();
   const existing = pinPicks.get(pinKey);
   if (existing !== undefined) return existing;
-  const started = (async () => {
+  // The pick stores its pin only while it still owns the `pinPicks` entry:
+  // `forgetPinKey` may invalidate this pick and a replacement request may
+  // register its own entry before this one settles, and a superseded pick
+  // must neither resurrect a pin nor clobber its replacement.
+  let started!: Promise<string>;
+  started = (async () => {
     const selector = await pick();
-    sessionPins.set(pinKey, selector);
+    if (pinPicks.get(pinKey) === started) sessionPins.set(pinKey, selector);
     return selector;
   })();
   pinPicks.set(pinKey, started);
   try {
     return await started;
   } finally {
-    pinPicks.delete(pinKey);
+    if (pinPicks.get(pinKey) === started) pinPicks.delete(pinKey);
   }
 }
 
 /**
  * Forget one pin and its avoid. A pick already in flight may finish after this
- * (a session shut down, or the member left the pool); its callback removes the
- * pin it stores instead of resurrecting one for state that no longer applies.
+ * (a session shut down, or the member left the pool) and a replacement pick may
+ * take its place; dropping the `pinPicks` entry is enough to neutralize the
+ * superseded pick, which stores its pin only while it owns that entry (see
+ * `pickOnceForPin`) and whose cleanup likewise only deletes its own entry.
  */
 function forgetPinKey(key: string): void {
   sessionPins.delete(key);
   sessionAvoids.delete(key);
-  const pending = pinPicks.get(key);
-  if (pending === undefined) return;
   pinPicks.delete(key);
-  void pending.then(
-    (selector) => {
-      if (sessionPins.get(key) === selector) sessionPins.delete(key);
-    },
-    () => undefined,
-  );
 }
 
 /**
@@ -2383,18 +2382,23 @@ function filterAvailable(selectors: string[], models: ModelsQuery | undefined): 
  */
 function withoutMember(pool: string[], eligible: boolean[], excluded: string | undefined): boolean[] {
   if (excluded === undefined) return eligible;
-  const index = pool.indexOf(excluded);
-  if (index === -1 || eligible[index] !== true) return eligible;
-  let alternatives = 0;
+  let hasExcludedEligible = false;
+  const alternatives = new Set<string>();
   for (let i = 0; i < eligible.length; i++) {
-    if (eligible[i] === true && i !== index) {
-      alternatives += 1;
-      break;
+    if (eligible[i] !== true) continue;
+    const selector = pool[i];
+    if (selector === undefined) continue;
+    if (selector === excluded) {
+      hasExcludedEligible = true;
+    } else {
+      alternatives.add(selector);
     }
   }
-  if (alternatives === 0) return eligible;
+  if (hasExcludedEligible !== true || alternatives.size === 0) return eligible;
   const narrowed = eligible.slice();
-  narrowed[index] = false;
+  for (let i = 0; i < narrowed.length; i++) {
+    if (pool[i] === excluded) narrowed[i] = false;
+  }
   return narrowed;
 }
 

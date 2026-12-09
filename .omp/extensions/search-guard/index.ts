@@ -1,4 +1,5 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { appendFile, mkdir, rename, stat } from "node:fs/promises";
 import * as path from "node:path";
 
 /**
@@ -6,7 +7,7 @@ import * as path from "node:path";
  *
  * Runs on `tool_call` BEFORE the MCP tool executes so bad calls are blocked
  * before any API credits are spent:
- *   1. Deterministic fast checks (empty query, Google-dork operators like site: / OR).
+ *   1. Deterministic fast checks (empty query, Google-dork operators like site:).
  *   2. Native OMP `noul` judge (same engine as `omp-skill-hints`) checking for:
  *      - keyword_soup: telegraphic keyword bags instead of natural-language semantic queries
  *      - routine_lookup: simple factual/download/API-field lookups better suited to free `web_search` (SearXNG)
@@ -20,7 +21,7 @@ const GUARDED_SEARCH_TOOLS = new Set([
   "mcp__tavily_search",
 ]);
 
-const SEARCH_OPERATOR_RE = /\b(?:site|inurl|intitle|filetype|ext):\S+|\s+OR\s+/;
+const SEARCH_OPERATOR_RE = /\b(?:site|inurl|intitle|filetype|ext):\S+/;
 
 interface SearchGuardConfig {
   enabled: boolean;
@@ -98,6 +99,12 @@ interface ExtensionAPI {
 
 let judgmentModule: Promise<JudgmentModule> | undefined;
 
+const MAX_TIMEOUT_MS = 30_000;
+
+function thresholdOrDefault(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1 ? value : fallback;
+}
+
 function readConfig(agentDir: string): SearchGuardConfig {
   if (process.env.SEARCH_GUARD_DISABLED === "1") {
     return { ...DEFAULT_CONFIG, enabled: false };
@@ -108,45 +115,63 @@ function readConfig(agentDir: string): SearchGuardConfig {
     const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Partial<SearchGuardConfig>;
     return {
       enabled: typeof parsed.enabled === "boolean" ? parsed.enabled : DEFAULT_CONFIG.enabled,
-      keywordSoupThreshold:
-        typeof parsed.keywordSoupThreshold === "number" ? parsed.keywordSoupThreshold : DEFAULT_CONFIG.keywordSoupThreshold,
-      routineLookupThreshold:
-        typeof parsed.routineLookupThreshold === "number" ? parsed.routineLookupThreshold : DEFAULT_CONFIG.routineLookupThreshold,
-      timeoutMs: typeof parsed.timeoutMs === "number" && parsed.timeoutMs > 0 ? parsed.timeoutMs : DEFAULT_CONFIG.timeoutMs,
+      keywordSoupThreshold: thresholdOrDefault(parsed.keywordSoupThreshold, DEFAULT_CONFIG.keywordSoupThreshold),
+      routineLookupThreshold: thresholdOrDefault(parsed.routineLookupThreshold, DEFAULT_CONFIG.routineLookupThreshold),
+      timeoutMs:
+        typeof parsed.timeoutMs === "number" && Number.isFinite(parsed.timeoutMs) && parsed.timeoutMs > 0
+          ? Math.min(parsed.timeoutMs, MAX_TIMEOUT_MS)
+          : DEFAULT_CONFIG.timeoutMs,
     };
   } catch {
     return DEFAULT_CONFIG;
   }
 }
 
+const LOG_MAX_BYTES = 5 * 1024 * 1024;
+/** Log directories already created this process, mapped to bytes written (seeded from disk). */
+const ensuredLogDirs = new Map<string, number>();
+
 function appendLog(agentDir: string, entry: Record<string, unknown>): void {
-  try {
-    const logDir = path.join(agentDir, "search-guard");
-    mkdirSync(logDir, { recursive: true });
-    appendFileSync(
-      path.join(logDir, "decisions.jsonl"),
-      `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`,
-      "utf8",
-    );
-  } catch {
-    // Logging failures must never break tool execution.
-  }
+  const line = `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`;
+  void (async () => {
+    try {
+      const logDir = path.join(agentDir, "search-guard");
+      const logFile = path.join(logDir, "decisions.jsonl");
+      if (!ensuredLogDirs.has(logDir)) {
+        await mkdir(logDir, { recursive: true });
+        let size = 0;
+        try {
+          size = (await stat(logFile)).size;
+        } catch {
+          size = 0;
+        }
+        ensuredLogDirs.set(logDir, size);
+      }
+      let written = ensuredLogDirs.get(logDir) ?? 0;
+      if (written >= LOG_MAX_BYTES) {
+        await rename(logFile, `${logFile}.1`).catch(() => undefined);
+        written = 0;
+      }
+      await appendFile(logFile, line, "utf8");
+      ensuredLogDirs.set(logDir, written + Buffer.byteLength(line, "utf8"));
+    } catch {
+      // Logging failures must never break tool execution.
+    }
+  })();
 }
 
 export function buildJudgeRequest(toolName: string, input: Record<string, unknown>): JudgeRequest {
   const query = typeof input.query === "string" ? input.query.trim() : "";
   const objective = typeof input.objective === "string" ? input.objective.trim() : undefined;
-  const otherArgs: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(input)) {
-    if (k !== "query" && k !== "objective" && k !== "i") otherArgs[k] = v;
-  }
+  // Only the tool name, query, and objective go to the judge: arbitrary
+  // structured arguments are neither needed by the questions below nor safe
+  // to forward (they may carry values meant only for the search provider).
 
   return {
     state: {
       toolName,
       query,
       ...(objective ? { objective } : {}),
-      ...(Object.keys(otherArgs).length > 0 ? { otherArgs } : {}),
     },
     questions: {
       keyword_soup: {
@@ -187,12 +212,25 @@ export default function searchGuard(pi: ExtensionAPI): void {
 
     const input = event.input ?? {};
     const query = typeof input.query === "string" ? input.query.trim() : "";
-    const sessionId = ctx.sessionManager.getSessionId();
-    const agentMeta = { kind: ctx.agent.kind, name: ctx.agent.name, id: ctx.agent.id };
+    // Capture session/agent metadata best-effort: a host without them must not
+    // reject the handler before the deterministic checks (or the fail-open
+    // judge path below) get to run.
+    let sessionId = "";
+    try {
+      sessionId = ctx.sessionManager?.getSessionId?.() ?? "";
+    } catch {
+      sessionId = "";
+    }
+    let agentMeta = { kind: "", name: "", id: "" };
+    try {
+      agentMeta = { kind: ctx.agent?.kind ?? "", name: ctx.agent?.name ?? "", id: ctx.agent?.id ?? "" };
+    } catch {
+      agentMeta = { kind: "", name: "", id: "" };
+    }
 
     // 1. Deterministic fast checks — 0ms, $0, catches empty/malformed calls and Google-dork operators.
     if (!query) {
-      appendLog(agentDir, { sessionId, agent: agentMeta, toolName: event.toolName, decision: "block", reason: "empty_query", input });
+      appendLog(agentDir, { sessionId, agent: agentMeta, toolName: event.toolName, decision: "block", reason: "empty_query", inputKeys: Object.keys(input) });
       return {
         block: true,
         reason:
@@ -214,9 +252,13 @@ export default function searchGuard(pi: ExtensionAPI): void {
     const startedAt = performance.now();
     const signal = AbortSignal.timeout(cfg.timeoutMs);
     try {
-      const { resolveJudge, journalJudgmentUsage } = await (judgmentModule ??= import(
-        "@oh-my-pi/pi-coding-agent/judgment"
-      ) as Promise<JudgmentModule>);
+      judgmentModule ??= (import("@oh-my-pi/pi-coding-agent/judgment") as Promise<JudgmentModule>).catch(
+        (error: unknown) => {
+          judgmentModule = undefined;
+          throw error;
+        },
+      );
+      const { resolveJudge, journalJudgmentUsage } = await judgmentModule;
 
       const judge = resolveJudge({
         settings: pi.pi.settings,
