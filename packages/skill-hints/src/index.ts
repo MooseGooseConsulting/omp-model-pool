@@ -184,6 +184,10 @@ export default function (pi: ExtensionAPI): void {
           model: result.model,
           ms: Math.round(performance.now() - start),
         });
+        // A discarded fallback answer must not stay memoized: with an
+        // unchanged request, a retry would reuse this skip forever instead
+        // of re-judging once the pinned model recovers.
+        evictOwnAttempt();
         return undefined;
       }
       const { ranked, picked } = pick(result.answers, shortlist, threshold);
