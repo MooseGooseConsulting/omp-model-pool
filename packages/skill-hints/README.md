@@ -46,7 +46,7 @@ By default, only skills OMP has loaded (active skills) are suggested. To also sc
 { "externalSkills": true }
 ```
 
-This scans ancestor `.agents/skills` directories and `~/.claude/skills` recursively, and redirects `skill://<name>` reads for those external skills to their files. Edits apply from the next prompt, like the other settings above.
+This scans ancestor `.agents/skills` directories and `~/.claude/skills` recursively (the Claude scan descends at most two group levels below `~/.claude/skills`, so a skill nested deeper with no `SKILL.md` in an intermediate group is not discovered), and redirects `skill://<name>` reads for those external skills to their files. Edits apply from the next prompt, like the other settings above.
 
 ## What the judge sees
 

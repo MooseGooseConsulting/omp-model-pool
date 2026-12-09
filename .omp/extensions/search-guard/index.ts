@@ -21,7 +21,7 @@ const GUARDED_SEARCH_TOOLS = new Set([
   "mcp__tavily_search",
 ]);
 
-const SEARCH_OPERATOR_RE = /\b(?:site|inurl|intitle|filetype|ext):\S+/;
+const SEARCH_OPERATOR_RE = /\b(?:site|inurl|intitle|filetype|ext):\S+/i;
 
 interface SearchGuardConfig {
   enabled: boolean;
