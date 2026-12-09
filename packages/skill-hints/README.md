@@ -1,6 +1,6 @@
 # OMP Skill Hints
 
-Suggests up to three relevant skills for a prompt without loading them, showing each description up to 300 characters. Hints name every skill as `skill://<name>`, and the extension redirects that read to the file for skills OMP has not loaded itself. After compaction, it reminds the agent about skills whose instructions or unread suggestions fell out of context.
+Suggests up to three relevant skills for a prompt without loading them, showing each description up to 300 characters. Hints name every skill as `skill://<name>`, and when external skills are enabled (see below), the extension also redirects that read to the file for skills OMP has not loaded itself. After compaction, it reminds the agent about skills whose instructions or unread suggestions fell out of context.
 
 From the repository root, run `omp plugin link ./packages/skill-hints`, then start a new OMP session. If you already installed the standalone extension, disable that copy before linking this package to avoid duplicate hints.
 
@@ -37,6 +37,16 @@ Prompts handed to subagents are judged and hinted like your own. To hint only th
 ```json
 { "subagents": false }
 ```
+
+## External skills
+
+By default, only skills OMP has loaded (active skills) are suggested. To also scan for skills OMP has not loaded itself, set `externalSkills` to `true` in the same file:
+
+```json
+{ "externalSkills": true }
+```
+
+This scans ancestor `.agents/skills` directories and `~/.claude/skills` recursively, and redirects `skill://<name>` reads for those external skills to their files. Edits apply from the next prompt, like the other settings above.
 
 ## What the judge sees
 
