@@ -50,7 +50,7 @@ The pin is strict: a hint is used only when that exact model actually answered. 
 
 ## Prefilter
 
-Before the judge runs, the remaining candidates are narrowed with a quick BM25 keyword ranking of your prompt — plus the conversation digest, when one is included — against each skill's name and description. By default only the top 12 candidates with a positive lexical match reach the judge. If nothing matches lexically, every remaining candidate is sent instead, so an unusual prompt still gets a full judge pass. Set `prefilterLimit` to a different shortlist size (0 to 100), or to `0` to turn the prefilter off and judge every candidate:
+Before the judge runs, the remaining candidates are narrowed with a quick BM25 keyword ranking of your prompt — plus the conversation digest, when one is included — against each skill's name and description. The default shortlist is 12: when more than 12 candidates remain, only the top 12 with a positive lexical match reach the judge, while a catalog at or under the limit is judged in full. If nothing matches lexically, every remaining candidate is sent instead, so an unusual prompt still gets a full judge pass. Set `prefilterLimit` to a different shortlist size (0 to 100), or to `0` to turn the prefilter off and judge every candidate:
 
 ```json
 { "prefilterLimit": 0 }

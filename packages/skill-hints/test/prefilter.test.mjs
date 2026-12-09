@@ -127,6 +127,17 @@ test("prefilter matches plural acronym query terms against singular acronym skil
   assert.ok(keptNames(kept).includes("pdf"), "plural acronym PDFs must match the pdf skill");
 });
 
+test("prefilter does not reduce the mass noun news to new", () => {
+  const catalog = [candidate("news", "Daily headlines digest."), candidate("notes", "Take meeting notes.")];
+  const newScores = prefilterCandidates("something new", catalog, 0).scores;
+  assert.equal(newScores.find(({ skill }) => skill.name === "news")?.score, 0, "a prompt about something new must not match the news skill");
+  const newsScores = prefilterCandidates("latest news headlines", catalog, 0).scores;
+  assert.ok(
+    (newsScores.find(({ skill }) => skill.name === "news")?.score ?? 0) > 0,
+    "a prompt about news must still match the news skill",
+  );
+});
+
 test("prefilter handles an empty catalog", () => {
   assert.deepEqual(prefilterCandidates("anything", [], 3), { kept: [], scores: [] });
 });

@@ -17,8 +17,17 @@ const DIGIT = /\p{N}/u;
 
 function singular(token: string): string {
   // Strip a trailing plural "s" only where it cannot mangle common endings:
-  // "business" (ss), "status" (us) and "this" (is) keep their final s.
-  if (token.length > 3 && token.endsWith("s") && !token.endsWith("ss") && !token.endsWith("us") && !token.endsWith("is")) {
+  // "business" (ss), "status" (us) and "this" (is) keep their final s, and
+  // "news" is a mass noun, not the plural of "new" — reducing it would give a
+  // news skill the exact-name boost for prompts about something new.
+  if (
+    token.length > 3 &&
+    token.endsWith("s") &&
+    !token.endsWith("ss") &&
+    !token.endsWith("us") &&
+    !token.endsWith("is") &&
+    token !== "news"
+  ) {
     return token.slice(0, -1);
   }
   return token;
