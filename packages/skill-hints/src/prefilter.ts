@@ -28,9 +28,14 @@ function tokenize(text: string): string[] {
   const tokens: string[] = [];
   const chars = Array.from(text);
   let current: string[] = [];
+  let pluralAcronym = false;
   const flush = (): void => {
-    if (current.length) tokens.push(singular(current.join("").toLowerCase()));
+    if (current.length) {
+      const raw = current.join("").toLowerCase();
+      tokens.push(pluralAcronym && raw.endsWith("s") ? raw.slice(0, -1) : singular(raw));
+    }
     current = [];
+    pluralAcronym = false;
   };
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i] as string;
@@ -42,7 +47,15 @@ function tokenize(text: string): string[] {
       const prev = current[current.length - 1] as string;
       const next = chars[i + 1];
       const acronymBoundary = UPPERCASE.test(prev) && next !== undefined && LOWERCASE.test(next);
-      if (LOWERCASE.test(prev) || DIGIT.test(prev) || acronymBoundary) flush();
+      // A trailing lowercase "s" pluralizes the acronym ("PDFs", "URLs"): keep
+      // it attached so flush can strip it, instead of splitting "PDFs" into
+      // "pd" + "fs", which can never match "pdf".
+      const afterNext = chars[i + 2];
+      const pluralSuffix =
+        acronymBoundary && next === "s" && (afterNext === undefined || !ALPHANUMERIC.test(afterNext));
+      if (pluralSuffix) {
+        pluralAcronym = true;
+      } else if (LOWERCASE.test(prev) || DIGIT.test(prev) || acronymBoundary) flush();
     }
     current.push(ch);
   }

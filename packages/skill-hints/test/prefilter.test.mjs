@@ -120,6 +120,13 @@ test("tokenization splits camelCase skill names and normalizes plural query term
   assert.deepEqual(keptNames(kept), ["signing"]);
 });
 
+test("prefilter matches plural acronym query terms against singular acronym skills", () => {
+  const fillers = Array.from({ length: 11 }, (_, i) => candidate(`filler-${i}`, `Unrelated topic ${i}.`));
+  const catalog = [candidate("csv", "Merge tabular data."), candidate("pdf", "Use for any PDF task."), ...fillers];
+  const { kept } = prefilterCandidates("Merge these PDFs please", catalog, 12);
+  assert.ok(keptNames(kept).includes("pdf"), "plural acronym PDFs must match the pdf skill");
+});
+
 test("prefilter handles an empty catalog", () => {
   assert.deepEqual(prefilterCandidates("anything", [], 3), { kept: [], scores: [] });
 });
