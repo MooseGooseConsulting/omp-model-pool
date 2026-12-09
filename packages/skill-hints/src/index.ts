@@ -5,8 +5,9 @@ import { createCandidateSource, type Candidate } from "./candidates.js";
 import { buildConfigNotice, createConfigReader, isExcluded, splitCandidates, type ConfigNotice } from "./config.js";
 import { buildDigest } from "./digest.js";
 import { record, type CustomMessage, type ExtensionAPI, type ExtensionContext, type JudgeRequest } from "./host.js";
-import { askJudge, buildRequest, formatScore, hintMessage, invokedSkill, pick, type SpanAttributes } from "./judge.js";
+import { askJudge, buildRequest, formatScore, hintMessage, invokedSkill, pick, servedLeadModel, type SpanAttributes } from "./judge.js";
 import { createLog } from "./log.js";
+import { prefilterCandidates } from "./prefilter.js";
 import { externalSkillPath, lostSkills, scanTranscript, skillBody, skillFiles } from "./transcript.js";
 
 function promptFields(prompt: string) {
@@ -77,7 +78,7 @@ export default function (pi: ExtensionAPI): void {
     }
     const folders: Record<string, number> = Object.create(null);
     const inContext: string[] = [];
-    const fields = { ...promptInfo, contextChars: 0, candidates: 0, excluded: 0, folders, inContext };
+    const fields = { ...promptInfo, contextChars: 0, candidates: 0, prefilterCandidates: 0, prefilterKept: 0, prefilterDropped: [] as string[], excluded: 0, folders, inContext };
     const timer = new AbortController();
     let ownPromise: HintPromise | undefined;
     function timeLeft() {
@@ -101,7 +102,7 @@ export default function (pi: ExtensionAPI): void {
         if (visible.has(skill.name)) inContext.push(skill.name);
         else remaining.push(skill);
       }
-      fields.candidates = remaining.length;
+      fields.prefilterCandidates = remaining.length;
       timeLeft();
       if (!remaining.length) {
         log(ctx, sessionId, "skip", { reason: "no-candidates", ...promptInfo });
@@ -109,15 +110,35 @@ export default function (pi: ExtensionAPI): void {
       }
       const digest = settings.context ? buildDigest(branch, contextStart, prompt) : undefined;
       fields.contextChars = digest?.length ?? 0;
-      const request = buildRequest(prompt, remaining, digest);
-      const { threshold } = settings;
-      const key = createHash("sha256").update(JSON.stringify([request.state, remaining.map(skill => skill.ref), threshold])).digest("hex");
+      const query = digest ? `${prompt}\n${digest}` : prompt;
+      const shortlist = settings.prefilterLimit > 0
+        ? prefilterCandidates(query, remaining, settings.prefilterLimit).kept
+        : remaining;
+      const keptRefs = new Set(shortlist.map(skill => skill.ref));
+      fields.prefilterDropped = remaining.filter(skill => !keptRefs.has(skill.ref)).map(skill => skill.name);
+      fields.prefilterKept = shortlist.length;
+      fields.candidates = shortlist.length;
+      timeLeft();
+      if (!shortlist.length) {
+        log(ctx, sessionId, "skip", { reason: "no-prefilter-candidates", ...fields });
+        return;
+      }
+      const request = buildRequest(prompt, shortlist, digest);
+      const threshold = ctx.agent.kind === "main" ? settings.threshold : settings.subagentThreshold;
+      const key = createHash("sha256").update(JSON.stringify([
+        request.state,
+        shortlist.map(skill => skill.ref),
+        threshold,
+        settings.judgeLeadModel ?? null,
+        settings.showScores,
+        settings.prefilterLimit,
+      ])).digest("hex");
       if (memo?.sessionId === sessionId && memo.key === key) {
         const hint = await memo.promise;
         timeLeft();
         return hint;
       }
-      ownPromise = judgeHint(remaining, request, threshold).catch(error => {
+      ownPromise = judgeHint(shortlist, request, threshold, settings.judgeLeadModel, settings.showScores).catch(error => {
         evictOwnAttempt();
         throw error;
       });
@@ -127,8 +148,8 @@ export default function (pi: ExtensionAPI): void {
     function evictOwnAttempt() {
       if (ownPromise && memo?.promise === ownPromise) memo = undefined;
     }
-    async function judgeHint(remaining: Candidate[], request: JudgeRequest, threshold: number) {
-      for (const skill of remaining) {
+    async function judgeHint(shortlist: readonly Candidate[], request: JudgeRequest, threshold: number, judgeLeadModel: string | undefined, showScores: boolean) {
+      for (const skill of shortlist) {
         const root = path.dirname(path.dirname(skill.filePath));
         folders[root] = (folders[root] ?? 0) + 1;
       }
@@ -139,20 +160,49 @@ export default function (pi: ExtensionAPI): void {
       const outcome = new Promise<SpanAttributes>(resolve => {
         reportOutcome = resolve;
       });
-      const result = await askJudge(pi, ctx, request, timeoutMs, outcome);
+      const result = await askJudge(pi, ctx, request, timeoutMs, outcome, judgeLeadModel);
       timeLeft();
-      const { ranked, picked } = pick(result.answers, remaining, threshold);
+      if (judgeLeadModel && !servedLeadModel(result, judgeLeadModel)) {
+        reportOutcome({
+          "skill_hints.threshold": threshold,
+          "skill_hints.candidates": shortlist.length,
+          "skill_hints.prefilterCandidates": fields.prefilterCandidates,
+          "skill_hints.prefilterKept": fields.prefilterKept,
+          "skill_hints.prefilterDropped": fields.prefilterDropped,
+          "skill_hints.hinted": [],
+          "skill_hints.scores": [],
+          "skill_hints.judgeLeadModel": judgeLeadModel,
+          "skill_hints.servedModel": `${result.provider}/${result.model}`,
+          "skill_hints.modelMismatch": "true",
+        });
+        log(ctx, sessionId, "skip", {
+          ...fields,
+          reason: "judge-model-mismatch",
+          judgeLeadModel,
+          servedModel: `${result.provider}/${result.model}`,
+          provider: result.provider,
+          model: result.model,
+          ms: Math.round(performance.now() - start),
+        });
+        return undefined;
+      }
+      const { ranked, picked } = pick(result.answers, shortlist, threshold);
       reportOutcome({
         "skill_hints.threshold": threshold,
-        "skill_hints.candidates": remaining.length,
+        "skill_hints.candidates": shortlist.length,
+        "skill_hints.prefilterCandidates": fields.prefilterCandidates,
+        "skill_hints.prefilterKept": fields.prefilterKept,
+        "skill_hints.prefilterDropped": fields.prefilterDropped,
+        ...(judgeLeadModel === undefined ? {} : { "skill_hints.judgeLeadModel": judgeLeadModel }),
         "skill_hints.hinted": picked.map(({ skill }) => skill.name),
         "skill_hints.scores": ranked.slice(0, 5).map(({ skill, p }) => `${skill.name}=${formatScore(p)}`),
       });
-      const hint = hintMessage(picked);
+      const hint = hintMessage(picked, showScores);
       timeLeft();
       log(ctx, sessionId, "judge", {
         ...fields,
         model: `${result.provider}/${result.model}`,
+        ...(judgeLeadModel === undefined ? {} : { judgeLeadModel }),
         ms: Math.round(performance.now() - start),
         top: ranked.slice(0, 5).map(({ skill, p }) => [skill.name, p]),
         hinted: picked.map(({ skill }) => skill.name),

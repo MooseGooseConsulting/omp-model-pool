@@ -24,15 +24,41 @@ You can still invoke excluded skills yourself.
 
 ## Match threshold
 
-A skill is suggested when the judge scores it at `0.8` or higher (three skills at most). To change the bar, set `threshold` in the same file to a number above 0 and at most 1:
+A skill is suggested when the judge scores it at the threshold or higher (three skills at most). Main-chat prompts and subagent prompts have separate bars: `threshold` applies to your own prompts (default `0.8`), and `subagentThreshold` applies to prompts handed to subagents (default `0.9`). Set either one to a number above 0 and at most 1:
 
 ```json
-{ "threshold": 0.9, "exclude": ["grill-me"] }
+{ "threshold": 0.9, "subagentThreshold": 0.95, "exclude": ["grill-me"] }
+```
+
+## Scores in hints
+
+By default a hint describes each match in plain words — strong or possible — instead of showing the judge's number. Set `showScores` to `true` to show the numeric score next to each skill instead:
+
+```json
+{ "showScores": true }
+```
+
+## Judge model
+
+By default the judge uses whatever model OMP's judge settings resolve to. Set `judgeLeadModel` to a full `provider/model` name to pin the judge to that exact model:
+
+```json
+{ "judgeLeadModel": "provider/model-name" }
+```
+
+The pin is strict: a hint is used only when that exact model actually answered. If the judge falls back to a different model, the answer is discarded (the log records a `judge-model-mismatch` skip naming the expected and served models) rather than quietly substituting a model you did not ask for.
+
+## Prefilter
+
+Before the judge runs, the remaining candidates are narrowed with a quick BM25 keyword ranking of your prompt — plus the conversation digest, when one is included — against each skill's name and description. By default only the top 12 candidates with a positive lexical match reach the judge. If nothing matches lexically, every remaining candidate is sent instead, so an unusual prompt still gets a full judge pass. Set `prefilterLimit` to a different shortlist size (0 to 100), or to `0` to turn the prefilter off and judge every candidate:
+
+```json
+{ "prefilterLimit": 0 }
 ```
 
 ## Subagents
 
-Prompts handed to subagents are judged and hinted like your own. To hint only the main chat, set `subagents` to `false` in the same file:
+Prompts handed to subagents are judged and hinted like your own, against the separate `subagentThreshold` bar (default `0.9`; see Match threshold). To hint only the main chat, set `subagents` to `false` in the same file:
 
 ```json
 { "subagents": false }
@@ -50,7 +76,7 @@ This scans ancestor `.agents/skills` directories and `~/.claude/skills` recursiv
 
 ## What the judge sees
 
-The judge receives your current prompt, the candidate skills' descriptions, and by default a digest of the recent conversation still in context. The digest includes up to two previous user messages (300 characters each), the latest assistant turn's last 12 tool names and intent labels, and the last 400 characters of its final reply. It omits tool arguments, tool results, and thinking, and is capped at 2,500 characters. The judge uses it to understand the current prompt, not to suggest skills for work already finished.
+The judge receives your current prompt, the shortlisted candidate skills' descriptions, and by default a digest of the recent conversation still in context. The digest includes up to two previous user messages (300 characters each), the latest assistant turn's last 12 tool names and intent labels, and the last 400 characters of its final reply. It omits tool arguments, tool results, and thinking, and is capped at 2,500 characters. The judge uses it to understand the current prompt, not to suggest skills for work already finished.
 
 To send only the prompt and skill descriptions, set `context` to `false` in `<agentDir>/skill-hints/config.json`:
 
