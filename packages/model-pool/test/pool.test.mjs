@@ -2102,6 +2102,60 @@ function providersFor(providers, name) {
   return found;
 }
 
+describe("session pin lifecycle", () => {
+  it("releases only the closing session's pins", () => {
+    const { pi, handlers } = makeHarness();
+    mod.default(pi, { pools: { slow: ["p/a"] } });
+    mod.__testSeedSessionPin("close-me", "slow", "p/a");
+    mod.__testSeedSessionPin("keep-me", "slow", "p/a");
+    assert.equal(mod.__testSessionPin("close-me", "slow"), "p/a", "the fixture seeded a pin");
+    handlers.session_shutdown(
+      { type: "session_shutdown" },
+      { sessionManager: { getSessionId: () => "close-me" } },
+    );
+    assert.equal(mod.__testSessionPin("close-me", "slow"), undefined, "the closing session's pin is gone");
+    assert.equal(mod.__testSessionPin("keep-me", "slow"), "p/a", "another session keeps its pin");
+    handlers.session_shutdown(
+      { type: "session_shutdown" },
+      { sessionManager: { getSessionId: () => "keep-me" } },
+    );
+    assert.equal(mod.__testSessionPin("keep-me", "slow"), undefined);
+  });
+
+  it("keeps a pin while its member remains and drops it when the member leaves", async () => {
+    const { pi } = makeHarness();
+    mod.default(pi, { pools: { slow: ["p/a", "p/b"] } });
+    mod.__testSeedSessionPin("edit-session", "slow", "p/a");
+    // Reordering or adding an unrelated entry must not move a live session.
+    await mod.savePoolEdit("slow", ["p/b", "p/a", "p/c"]);
+    assert.equal(mod.__testSessionPin("edit-session", "slow"), "p/a", "the pinned member is still in the pool");
+    // Removing the pinned member must release it.
+    await mod.savePoolEdit("slow", ["p/b", "p/c"]);
+    assert.equal(mod.__testSessionPin("edit-session", "slow"), undefined, "a removed member cannot stay pinned");
+  });
+
+  it("does not turn a missing session id into a shutdown error", () => {
+    const { pi, handlers } = makeHarness();
+    mod.default(pi, { pools: { slow: ["p/a"] } });
+    assert.equal(typeof handlers.session_shutdown, "function", "a closing session must release its pin");
+    // Teardown is best-effort: a host without the optional session id, or one
+    // whose getter throws, must not turn a shutdown into an extension error.
+    assert.doesNotThrow(() => handlers.session_shutdown({ type: "session_shutdown" }, {}));
+    assert.doesNotThrow(() =>
+      handlers.session_shutdown(
+        { type: "session_shutdown" },
+        {
+          sessionManager: {
+            getSessionId: () => {
+              throw new Error("unavailable");
+            },
+          },
+        },
+      ),
+    );
+  });
+});
+
 describe("published pool model metadata", () => {
   it("prices a pool by its dearest member, so a paid call is never free", async () => {
     const { pi, handlers, providers } = makeHarness();

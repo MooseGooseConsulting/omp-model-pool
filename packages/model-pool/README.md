@@ -234,7 +234,11 @@ Use `maxFallbacks` to bound the additional eligible pool members a child can try
   on the pool) goes through the provider's own transport: it picks one member,
   pins it to that session id so later turns stay on it, fetches that member's
   credential from the host registry, and replays the request on it. A call
-  without a session id takes the next member each time.
+  without a session id takes the next member each time. If the attempt fails
+  (anything except a caller abort), the pin is released and the failed member is
+  skipped by that session's next pick while another eligible member remains; the
+  shared cursor alone could point back at it. A closing session releases its
+  pins too.
 - Handler errors fail open (log, return nothing) unless `strict` applies.
 - `strict` hard-blocks only when the model registry actually answered and none
   of the pool's entries are authenticated. An unreadable registry (no
@@ -301,7 +305,10 @@ Use `maxFallbacks` to bound the additional eligible pool members a child can try
 - Editing a pool never advances or resets a cursor. Duplicate entries are
   preserved as distinct configured slots, and removing the last entry deletes
   the pool after confirmation; anything still set to `pool/<name>` then stops
-  resolving.
+  resolving. A direct-request pin survives an edit that keeps its member (a
+  reorder, or adding an unrelated entry), so a live session does not change
+  models mid-conversation; it is dropped when the pinned member leaves or the
+  pool is deleted.
 
 
 ## Controls
