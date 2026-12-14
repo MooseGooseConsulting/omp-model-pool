@@ -32,11 +32,11 @@ Queries shorter than 4 words are allowed (`short`). The word list is English: a 
 
 ## Block limit
 
-The same agent is stopped at most twice in a row. Its next call then runs and is logged as `allow_after_teach`. Blocks within 3 seconds of the first one count as one batch, so three parallel keyword queries are one strike, not three. A query that passes resets the count. Empty queries are always stopped.
+The same agent is stopped at most twice in a row. Its next call then runs and is logged as `allow_after_teach`. Blocks within 3 seconds of the first one count as one batch, so three parallel keyword queries are one strike, not three. A query that passes resets the count. Empty queries are always stopped and do not count.
 
 ## Decision log
 
-Every checked call is appended to `<agentDir>/search-guard/decisions.jsonl` (normally `~/.omp/agent/search-guard/decisions.jsonl`), rotated to `decisions.jsonl.1` at 5 MiB. An entry holds the time, session id, agent, tool, profile, `decision` (`allow`, `block` or `allow_after_teach`), `class`, `ratio`, `words`, any operators and the query text. No other tool argument is logged; for an empty query only the argument names are.
+Every checked call is appended to `<agentDir>/search-guard/decisions.jsonl` (normally `~/.omp/agent/search-guard/decisions.jsonl`), rotated to `decisions.jsonl.1` at 5 MiB. An entry holds the time, session id, agent, tool, profile, `decision` (`allow`, `block` or `allow_after_teach`), `class`, `ratio`, `words`, any operators and the query text (the first 2,000 characters, with the full length in `queryChars` when it is longer). No other tool argument is logged; for an empty query only the argument names are.
 
 ## Configure
 

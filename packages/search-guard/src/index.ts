@@ -31,6 +31,8 @@ const MAX_CONSECUTIVE_BLOCKS = 2;
 /** Blocks within this long of the first one are one batch of parallel calls and count once. */
 const BATCH_WINDOW_MS = 3000;
 const MAX_TRACKED_AGENTS = 500;
+/** Longest query text written to the decision log; the rest is counted, not stored. */
+const MAX_LOGGED_QUERY_CHARS = 2000;
 
 export interface SearchGuardConfig {
   enabled: boolean;
@@ -170,7 +172,11 @@ function register(pi: ExtensionAPI, options: GuardOptions): void {
       ...(result.operators.length ? { operators: result.operators } : {}),
       // Only the query text is logged, never other arguments (on the empty
       // path, their names only).
-      ...(query ? { query } : { inputKeys: Object.keys(input) }),
+      ...(query
+        ? query.length > MAX_LOGGED_QUERY_CHARS
+          ? { query: query.slice(0, MAX_LOGGED_QUERY_CHARS), queryChars: query.length }
+          : { query }
+        : { inputKeys: Object.keys(input) }),
     };
     const agentKey = `${sessionId}\u0000${agent.id}\u0000${agent.name}`;
     const wouldBlock = result.class === "empty" || result.class === "operator" || result.class === "keyword_list";
@@ -181,11 +187,18 @@ function register(pi: ExtensionAPI, options: GuardOptions): void {
       return;
     }
 
+    // An empty query can never run usefully, so it is always stopped. It is
+    // not a strike and leaves the agent's state alone: a batch that is being
+    // let through after the block limit must stay let through.
+    if (result.class === "empty") {
+      log({ ...base, decision: "block", reason: "empty_query" });
+      return { block: true, reason: teachingMessage(event.toolName, profile, query, result) };
+    }
+
     const at = now();
     const state = strikes.get(agentKey);
     const sameBatch = state !== undefined && at - state.batchStartAt <= BATCH_WINDOW_MS;
-    // An empty query can never run usefully, so it is always stopped.
-    if (result.class !== "empty" && state !== undefined) {
+    if (state !== undefined) {
       const passing = state.passUntil !== undefined && at <= state.passUntil;
       if (passing || (!sameBatch && state.count >= MAX_CONSECUTIVE_BLOCKS)) {
         // The whole parallel batch passes, not only its first call.
@@ -206,7 +219,7 @@ function register(pi: ExtensionAPI, options: GuardOptions): void {
       if (oldest !== undefined) strikes.delete(oldest);
     }
     strikes.set(agentKey, next);
-    log({ ...base, decision: "block", reason: result.class === "empty" ? "empty_query" : result.class });
+    log({ ...base, decision: "block", reason: result.class });
     return { block: true, reason: teachingMessage(event.toolName, profile, query, result) };
   });
 }

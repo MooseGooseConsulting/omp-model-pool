@@ -180,6 +180,24 @@ test("createFailureTracker reports once per streak, when the streak reaches the 
   assert.deepEqual([tracker.failure(), tracker.failure(), tracker.failure()], [false, false, true]);
 });
 
+test("a warning stays due until it has been shown, and a working judgment clears it", () => {
+  const tracker = createFailureTracker(2);
+  tracker.failure();
+  assert.equal(tracker.warningDue(), false);
+  tracker.failure();
+  assert.equal(tracker.warningDue(), true);
+  // The limit was reached where no warning could be shown: still due on the next failure.
+  tracker.failure();
+  assert.equal(tracker.warningDue(), true);
+  tracker.warned();
+  tracker.failure();
+  assert.equal(tracker.warningDue(), false, "shown once per streak");
+  tracker.success();
+  tracker.failure();
+  tracker.failure();
+  assert.equal(tracker.warningDue(), true, "a new streak warns again");
+});
+
 test("servedLeadModel accepts the base id the host reports for a pinned variant", () => {
   const served = { provider: "openai", model: "gpt-6-luna" };
   assert.equal(servedLeadModel(served, "openai/gpt-6-luna-decisions"), true);

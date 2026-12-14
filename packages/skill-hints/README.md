@@ -58,7 +58,13 @@ In strict mode each discarded answer is logged as a `judge-model-mismatch` skip.
 
 ## When the judge stops working
 
-If five judgments in a row produce nothing (timeouts, errors, or strict-mode mismatches), the extension shows one warning in the session and logs a `judge-degraded` entry. The warning repeats only after the judge has worked again and then failed five more times.
+If five hint attempts in a row produce nothing (timeouts, errors, or strict-mode mismatches), the extension shows one warning and logs a `judge-degraded` entry. The count is shared by the main agent and its subagents, since they use the same judge; if the fifth failure happens in a subagent that cannot show a warning, the next agent that can shows it. The warning says whether the latest failure was the judge or came before it (listing or shortlisting skills), and each `judge-failed` log entry carries the same `stage`. The warning repeats only after a judgment has worked again and five more attempts have failed.
+
+A hint has 2 seconds to be judged (`SKILL_HINTS_TIMEOUT_MS` changes that). OMP gives each judge model `judgment.attemptTimeoutMs` before it moves to the next one in the `judge` fallback chain, and that defaults to 3 seconds: longer than the hint budget, so a slow or failing first judge uses the whole budget and the fallback never answers. If you rely on a fallback judge, set the attempt timeout below the budget:
+
+```
+omp config set judgment.attemptTimeoutMs 1000
+```
 
 ## Prefilter
 

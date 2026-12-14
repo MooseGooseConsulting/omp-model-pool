@@ -98,15 +98,29 @@ export function leadModelOutcome(result: Pick<JudgeResult, "provider" | "model">
  * Counts judgments that produced nothing. `failure()` returns true once per
  * streak, at the moment the streak reaches `limit`; `success()` ends the streak.
  */
-export function createFailureTracker(limit: number): { failure(): boolean; success(): void } {
+/**
+ * Counts consecutive failed hint attempts. `failure()` is true once, when the
+ * streak reaches `limit`. The warning is tracked apart from that: it stays due
+ * until `warned()` is called, so a streak that reaches the limit in a context
+ * with nowhere to show a warning is reported by the next context that can.
+ */
+export function createFailureTracker(limit: number): { failure(): boolean; warningDue(): boolean; warned(): void; success(): void } {
   let streak = 0;
+  let warned = false;
   return {
     failure() {
       streak++;
       return streak === limit;
     },
+    warningDue() {
+      return streak >= limit && !warned;
+    },
+    warned() {
+      warned = true;
+    },
     success() {
       streak = 0;
+      warned = false;
     },
   };
 }

@@ -157,3 +157,36 @@ test("decisions are appended to the log file in order", async t => {
   assert.deepEqual(lines.map(line => line.n), [1, 2, 3]);
   assert.match(lines[0].ts, /^\d{4}-\d\d-\d\dT/);
 });
+
+test("an empty query neither counts as a strike nor ends a batch that is being let through", async () => {
+  const { call, decisions, clock } = load();
+  for (const at of [0, 10_000]) {
+    clock.now = at;
+    assert.equal((await call("mcp__firecrawl_search", { query: SOUP })).block, true);
+  }
+  // Third batch: the limit is reached, so the batch runs. An empty call in the middle is stopped on its own.
+  clock.now = 20_000;
+  assert.equal(await call("mcp__firecrawl_search", { query: SOUP }), undefined);
+  assert.equal((await call("mcp__firecrawl_search", { query: "" })).block, true);
+  clock.now = 20_500;
+  assert.equal(await call("mcp__firecrawl_search", { query: SOUP }), undefined, "the rest of the batch still runs");
+  assert.deepEqual(decisions.map(entry => entry.decision), ["block", "block", "allow_after_teach", "block", "allow_after_teach"]);
+
+  // Empty calls alone never use up the two blocks a keyword list gets.
+  const fresh = load();
+  for (let i = 0; i < 3; i++) {
+    fresh.clock.now = i * 10_000;
+    assert.equal((await fresh.call("mcp__firecrawl_search", {})).block, true);
+  }
+  fresh.clock.now = 40_000;
+  assert.equal((await fresh.call("mcp__firecrawl_search", { query: SOUP })).block, true);
+});
+
+test("a very long query is logged in part, with its full length", async () => {
+  const { call, decisions } = load();
+  const long = `${SENTENCE} `.repeat(100).trim();
+  assert.equal(await call("mcp__firecrawl_search", { query: long }), undefined);
+  assert.equal(decisions[0].query.length, 2000);
+  assert.equal(decisions[0].queryChars, long.length);
+  assert.equal(decisions[0].class, "semantic", "the whole query is classified, not the logged part");
+});

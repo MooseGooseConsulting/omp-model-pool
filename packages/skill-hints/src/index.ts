@@ -38,12 +38,21 @@ export default function (pi: ExtensionAPI): void {
     writeLog(sessionId, event, { ...fields, agent: { kind, name, id, ...(parentId === undefined ? {} : { parentId }) } });
   }
 
-  /** A judge that keeps failing produces no hints and no other sign, so say so once per streak. */
-  function noteFailure(ctx: ExtensionContext, sessionId: string, last: string) {
-    if (!failures.failure()) return;
-    log(ctx, sessionId, "judge-degraded", { consecutive: FAILURE_STREAK_LIMIT, last });
+  /**
+   * Hints that keep failing produce nothing and no other sign, so say so once
+   * per streak. The streak is shared by every agent in the process on purpose:
+   * they use one judge chain, and one working judgment shows it is alive.
+   */
+  function noteFailure(ctx: ExtensionContext, sessionId: string, last: string, stage: "before-judge" | "judge") {
+    if (failures.failure()) log(ctx, sessionId, "judge-degraded", { consecutive: FAILURE_STREAK_LIMIT, last, stage });
+    // A subagent may have nowhere to show a warning; it then stays due for the next agent that has.
+    if (!failures.warningDue() || typeof ctx.ui?.notify !== "function") return;
+    const advice = stage === "judge"
+      ? "Check the judge model and the skill-hints config."
+      : "The latest failure came before the judge was asked; check the skill catalog and hints.log.";
     try {
-      ctx.ui?.notify(`Skill hints: the last ${FAILURE_STREAK_LIMIT} judgments produced nothing (latest: ${last}), so no skills are being suggested. Check the judge model and the skill-hints config.`, "warning");
+      ctx.ui.notify(`Skill hints: the last ${FAILURE_STREAK_LIMIT} attempts produced nothing (latest: ${last}), so no skills are being suggested. ${advice}`, "warning");
+      failures.warned();
     } catch { /* A notice must not break the prompt. */ }
   }
 
@@ -95,6 +104,8 @@ export default function (pi: ExtensionAPI): void {
     const fields = { ...promptInfo, contextChars: 0, candidates: 0, prefilterCandidates: 0, prefilterKept: 0, prefilterDropped: [] as string[], excluded: 0, folders, inContext };
     const timer = new AbortController();
     let ownPromise: HintPromise | undefined;
+    // Where a failure happened: listing and shortlisting skills, or asking the judge.
+    let stage: "before-judge" | "judge" = "before-judge";
     function timeLeft() {
       const ms = deadline - performance.now();
       if (ms <= 0) throw deadlineExceeded;
@@ -152,6 +163,7 @@ export default function (pi: ExtensionAPI): void {
         settings.prefilterLimit,
       ])).digest("hex");
       if (memo?.sessionId === sessionId && memo.key === key) {
+        stage = "judge";
         const hint = await memo.promise;
         timeLeft();
         return hint;
@@ -178,6 +190,7 @@ export default function (pi: ExtensionAPI): void {
       const outcome = new Promise<SpanAttributes>(resolve => {
         reportOutcome = resolve;
       });
+      stage = "judge";
       const result = await askJudge(pi, ctx, request, timeoutMs, outcome, judgeLeadModel);
       timeLeft();
       const servedModel = `${result.provider}/${result.model}`;
@@ -208,7 +221,7 @@ export default function (pi: ExtensionAPI): void {
         // unchanged request, a retry would reuse this skip forever instead
         // of re-judging once the pinned model recovers.
         evictOwnAttempt();
-        noteFailure(ctx, sessionId, "judge-model-mismatch");
+        noteFailure(ctx, sessionId, "judge-model-mismatch", "judge");
         return undefined;
       }
       // Another model answered for the configured one. Its answer is used; the
@@ -255,10 +268,11 @@ export default function (pi: ExtensionAPI): void {
       const timedOut = error === deadlineExceeded || performance.now() >= deadline || record(error)?.name === "TimeoutError";
       const name = record(error)?.name;
       const label = timedOut ? "timeout" : typeof name === "string" ? name : "unknown";
-      noteFailure(ctx, sessionId, label);
+      noteFailure(ctx, sessionId, label, stage);
       log(ctx, sessionId, "judge-failed", {
         ...fields,
         error: label,
+        stage,
         ...(process.env.SKILL_HINTS_DEBUG && error instanceof Error ? { detail: error.message.slice(0, 300) } : {}),
         ms: Math.round(performance.now() - start),
       });
