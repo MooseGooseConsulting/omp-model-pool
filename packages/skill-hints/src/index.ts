@@ -21,9 +21,9 @@ const deadlineExceeded = Symbol("skill-hints deadline exceeded");
 type HintPromise = Promise<{ message: CustomMessage } | undefined>;
 
 export default function (pi: ExtensionAPI): void {
-  const candidates = createCandidateSource(pi);
   const agentDir = pi.pi.getAgentDir();
   const config = createConfigReader(agentDir);
+  const candidates = createCandidateSource(pi, () => config.read().externalSkills);
   const writeLog = createLog(agentDir);
   let memo: { sessionId: string; key: string; promise: HintPromise } | undefined;
 

@@ -79,6 +79,21 @@ test("judge context defaults to on and rejects non-boolean settings", t => {
   assert.equal(broken.context, true);
 });
 
+test("external skills default to off and reject non-boolean settings", t => {
+  const reader = fixture(t);
+  assert.equal(reader.read().externalSkills, false);
+  fs.writeFileSync(reader.path, '{"externalSkills":true}');
+  assert.equal(reader.read().externalSkills, true);
+  fs.writeFileSync(reader.path, '{"externalSkills":false}');
+  assert.equal(reader.read().externalSkills, false);
+  fs.writeFileSync(reader.path, '{"externalSkills":"yes please"}');
+  const future = new Date(Date.now() + 10_000);
+  fs.utimesSync(reader.path, future, future);
+  const broken = reader.read();
+  assert.match(broken.error, /externalSkills must be true or false/);
+  assert.equal(broken.externalSkills, false);
+});
+
 test("the match threshold defaults to 0.8 and can be set alone or with exclusions", t => {
   const reader = fixture(t);
   assert.equal(reader.read().threshold, 0.8);

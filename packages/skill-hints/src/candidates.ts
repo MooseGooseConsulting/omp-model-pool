@@ -145,25 +145,32 @@ function startScan(now: number, discover: (scan: ExternalScan) => Promise<void>)
   return cached;
 }
 
-export function createCandidateSource(pi: ExtensionAPI): { list(cwd: string): Promise<Map<string, Candidate>> } {
+export function createCandidateSource(
+  pi: ExtensionAPI,
+  externalEnabled: () => boolean = () => false,
+): { list(cwd: string): Promise<Map<string, Candidate>> } {
   const ancestorCache = new Map<string, ScanCache>();
   let claudeCache: ScanCache | undefined;
   return {
     async list(cwd) {
+      const external = externalEnabled();
       const now = Date.now();
       const root = path.resolve(cwd);
-      let ancestors = ancestorCache.get(root);
-      if (!ancestors || ancestors.until <= now) {
-        for (const [key, cached] of ancestorCache) {
-          if (cached.until <= now) ancestorCache.delete(key);
+      let scanned: readonly Map<string, Candidate>[] = [];
+      if (external) {
+        let ancestors = ancestorCache.get(root);
+        if (!ancestors || ancestors.until <= now) {
+          for (const [key, cached] of ancestorCache) {
+            if (cached.until <= now) ancestorCache.delete(key);
+          }
+          ancestors = startScan(now, scan => scanAncestorSkills(pi, root, scan));
+          ancestorCache.set(root, ancestors);
         }
-        ancestors = startScan(now, scan => scanAncestorSkills(pi, root, scan));
-        ancestorCache.set(root, ancestors);
+        if (!claudeCache || claudeCache.until <= now) {
+          claudeCache = startScan(now, scan => scanClaudeSkills(pi, scan));
+        }
+        scanned = await Promise.all([ancestors.promise, claudeCache.promise]);
       }
-      if (!claudeCache || claudeCache.until <= now) {
-        claudeCache = startScan(now, scan => scanClaudeSkills(pi, scan));
-      }
-      const scanned = await Promise.all([ancestors.promise, claudeCache.promise]);
       const active = pi.pi.getActiveSkills();
       const known = new Set<string>();
       const merged = new Map<string, Candidate>();

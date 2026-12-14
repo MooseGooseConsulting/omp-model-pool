@@ -37,7 +37,7 @@ test("reads multiline compatibility without consuming the next field", () => {
   assert.equal(isOmpCompatible(skill("compatibility: |\n  Claude Code\n\n  and OMP")), true);
 });
 
-function discoveryFixture(t) {
+function discoveryFixture(t, externalEnabled) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "skill-hints-"));
   const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
   const previousHome = process.env[homeVariable];
@@ -52,18 +52,23 @@ function discoveryFixture(t) {
   const cwd = path.join(project, "nested");
   fs.mkdirSync(cwd, { recursive: true });
   const description = "Example instructions";
-  const source = createCandidateSource({
+  const loadCalls = [];
+  const host = {
     pi: {
       getActiveSkills: () => [{ name: "active", description, filePath: path.join(home, "active", "SKILL.md") }],
-      loadSkillsFromDir: ({ dir }) => ({
-        skills: fs.readdirSync(dir).flatMap(name => {
-          const filePath = path.join(dir, name, "SKILL.md");
-          return fs.existsSync(filePath) ? [{ name, description, filePath }] : [];
-        }),
-      }),
+      loadSkillsFromDir: ({ dir }) => {
+        loadCalls.push(dir);
+        return {
+          skills: fs.readdirSync(dir).flatMap(name => {
+            const filePath = path.join(dir, name, "SKILL.md");
+            return fs.existsSync(filePath) ? [{ name, description, filePath }] : [];
+          }),
+        };
+      },
     },
-  });
-  return { home, project, cwd, source, claude: path.join(home, ".claude", "skills") };
+  };
+  const source = externalEnabled === undefined ? createCandidateSource(host) : createCandidateSource(host, externalEnabled);
+  return { home, project, cwd, source, loadCalls, claude: path.join(home, ".claude", "skills") };
 }
 
 function writeSkill(dir) {
@@ -72,7 +77,7 @@ function writeSkill(dir) {
 }
 
 test("keeps active skills and readable folders, then retries incomplete external scans", async t => {
-  const { project, cwd, source, claude } = discoveryFixture(t);
+  const { project, cwd, source, claude } = discoveryFixture(t, () => true);
   const blockedProject = path.join(cwd, ".agents", "skills");
   const blockedClaude = path.join(claude, "blocked");
   writeSkill(path.join(blockedProject, "nested-project"));
@@ -101,7 +106,7 @@ test("keeps active skills and readable folders, then retries incomplete external
 });
 
 test("descends into a linked Claude group containing only a linked skill", async t => {
-  const { home, cwd, source, claude } = discoveryFixture(t);
+  const { home, cwd, source, claude } = discoveryFixture(t, () => true);
   const group = path.join(home, "group");
   const target = path.join(home, "skill-target");
   const linkedGroup = path.join(claude, "linked-group");
@@ -120,4 +125,34 @@ test("descends into a linked Claude group containing only a linked skill", async
 
   const candidates = await source.list(cwd);
   assert.equal(candidates.get("linked-skill")?.filePath, path.join(linkedGroup, "linked-skill", "SKILL.md"));
+});
+
+test("defaults to active skills only and never loads external directories", async t => {
+  const { project, cwd, source, claude, loadCalls } = discoveryFixture(t);
+  writeSkill(path.join(project, ".agents", "skills", "outer-project"));
+  writeSkill(path.join(claude, "readable", "readable-claude"));
+
+  const candidates = await source.list(cwd);
+  assert.deepEqual([...candidates.keys()], ["active"]);
+  assert.equal(candidates.get("active").ref, "skill://active");
+  assert.deepEqual(loadCalls, []);
+});
+
+test("re-evaluates the external-skill getter on every list", async t => {
+  let enabled = false;
+  const { project, cwd, source, loadCalls } = discoveryFixture(t, () => enabled);
+  writeSkill(path.join(project, ".agents", "skills", "outer-project"));
+
+  assert.deepEqual([...(await source.list(cwd)).keys()], ["active"]);
+  assert.deepEqual(loadCalls, []);
+
+  enabled = true;
+  const external = await source.list(cwd);
+  assert.deepEqual([...external.keys()].sort(), ["active", "outer-project"]);
+  assert.ok(loadCalls.length > 0);
+
+  enabled = false;
+  const callsWhileEnabled = loadCalls.length;
+  assert.deepEqual([...(await source.list(cwd)).keys()], ["active"]);
+  assert.equal(loadCalls.length, callsWhileEnabled);
 });
