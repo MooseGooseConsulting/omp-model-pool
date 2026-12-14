@@ -54,7 +54,7 @@ To discard any answer that did not come from the lead model, also set `strictLea
 { "judgeLeadModel": "provider/model-name", "strictLeadModel": true }
 ```
 
-In strict mode each discarded answer is logged as a `judge-model-mismatch` skip. Use it only for comparing judges: while the lead model is unavailable, strict mode produces no hints at all.
+In strict mode each discarded answer is logged as a `judge-model-mismatch` skip. OMP can report a judge variant under its base name (`gpt-6-luna-decisions` answers as `gpt-6-luna`); an answer whose model is the configured name without its last `-suffix` counts as the lead model. Use it only for comparing judges: while the lead model is unavailable, strict mode produces no hints at all.
 
 ## When the judge stops working
 

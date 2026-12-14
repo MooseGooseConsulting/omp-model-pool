@@ -141,3 +141,25 @@ test("prefilter does not reduce the mass noun news to new", () => {
 test("prefilter handles an empty catalog", () => {
   assert.deepEqual(prefilterCandidates("anything", [], 3), { kept: [], scores: [] });
 });
+
+test("a skill named in the prompt survives the shortlist whatever its capitalization", () => {
+  const candidates = [
+    candidate("openai", "Call hosted language models."),
+    candidate("billing", "Explain usage, invoices and API pricing for API accounts."),
+    candidate("vendor-compare", "Compare API pricing and usage tiers across API vendors."),
+  ];
+  // "OpenAI" splits into "open" + "ai"; the skill name does not.
+  assert.deepEqual(keptNames(prefilterCandidates("How does OpenAI API pricing and usage work?", candidates, 1).kept), ["openai"]);
+  assert.deepEqual(keptNames(prefilterCandidates("How does open ai API pricing and usage work?", candidates, 1).kept), ["openai"]);
+  // A name is still not matched by an unrelated word that merely starts the same way.
+  assert.notDeepEqual(keptNames(prefilterCandidates("How does opening an API pricing and usage page work?", candidates, 1).kept), ["openai"]);
+});
+
+test("a skill name inside an unspaced phrase is found", () => {
+  const candidates = [
+    candidate("要約", "Summarize a document."),
+    candidate("翻訳", "この文書 の 翻訳 と 校正 を 行う 文書 文書"),
+    candidate("校正", "この文書 を 校正 する 文書 文書"),
+  ];
+  assert.deepEqual(keptNames(prefilterCandidates("この文書を要約してください", candidates, 1).kept), ["要約"]);
+});

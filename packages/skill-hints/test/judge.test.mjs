@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as path from "node:path";
 import test from "node:test";
-import { buildRequest, createFailureTracker, hintMessage, invokedSkill, leadModelOutcome, pick, scoreBand, servedLeadModel, shortenDescription } from "../dist/judge.js";
+import { buildRequest, clipPrompt, createFailureTracker, hintMessage, invokedSkill, leadModelOutcome, pick, scoreBand, servedLeadModel, shortenDescription } from "../dist/judge.js";
 
 function candidate(name, description = `Instructions for ${name}`) {
   return { name, description, filePath: `/skills/${name}/SKILL.md`, ref: `skill://${name}` };
@@ -178,4 +178,22 @@ test("createFailureTracker reports once per streak, when the streak reaches the 
   assert.deepEqual([tracker.failure(), tracker.failure()], [false, false]);
   tracker.success();
   assert.deepEqual([tracker.failure(), tracker.failure(), tracker.failure()], [false, false, true]);
+});
+
+test("servedLeadModel accepts the base id the host reports for a pinned variant", () => {
+  const served = { provider: "openai", model: "gpt-6-luna" };
+  assert.equal(servedLeadModel(served, "openai/gpt-6-luna-decisions"), true);
+  assert.equal(servedLeadModel(served, "gpt-6-luna-decisions"), true);
+  assert.equal(servedLeadModel(served, "opencode-go/gpt-6-luna-decisions"), false, "another provider is another model");
+  assert.equal(servedLeadModel({ provider: "openai", model: "gpt-6" }, "openai/gpt-6-luna-decisions"), false, "only the last suffix may be missing");
+  assert.equal(servedLeadModel({ provider: "openai", model: "gpt-6-luna-decisions" }, "openai/gpt-6-luna"), false, "a longer served id is a different model");
+  assert.equal(leadModelOutcome(served, "openai/gpt-6-luna-decisions", true), "served");
+});
+
+test("clipPrompt keeps short prompts and the head and tail of long ones", () => {
+  assert.equal(clipPrompt("Merge these PDFs."), "Merge these PDFs.");
+  const long = `${"a".repeat(2500)}MIDDLE${"b".repeat(1500)}`;
+  const clipped = clipPrompt(long);
+  assert.equal(clipped.includes("MIDDLE"), false);
+  assert.equal(clipped, buildRequest(long, [candidate("pdf")]).state.request);
 });

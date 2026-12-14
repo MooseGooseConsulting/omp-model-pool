@@ -32,7 +32,7 @@ Queries shorter than 4 words are allowed (`short`). The word list is English: a 
 
 ## Block limit
 
-The same agent is stopped at most twice in a row. Its next call then runs and is logged as `allow_after_teach`. Calls made within 3 seconds of each other count as one batch, so three parallel keyword queries are one strike, not three. A query that passes resets the count. Empty queries are always stopped.
+The same agent is stopped at most twice in a row. Its next call then runs and is logged as `allow_after_teach`. Blocks within 3 seconds of the first one count as one batch, so three parallel keyword queries are one strike, not three. A query that passes resets the count. Empty queries are always stopped.
 
 ## Decision log
 

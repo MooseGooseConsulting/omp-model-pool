@@ -5,7 +5,7 @@ import { createCandidateSource, type Candidate } from "./candidates.js";
 import { buildConfigNotice, createConfigReader, isExcluded, splitCandidates, type ConfigNotice } from "./config.js";
 import { buildDigest } from "./digest.js";
 import { record, type CustomMessage, type ExtensionAPI, type ExtensionContext, type JudgeRequest } from "./host.js";
-import { askJudge, buildRequest, createFailureTracker, formatScore, hintMessage, invokedSkill, leadModelOutcome, pick, type SpanAttributes } from "./judge.js";
+import { askJudge, buildRequest, clipPrompt, createFailureTracker, formatScore, hintMessage, invokedSkill, leadModelOutcome, pick, type SpanAttributes } from "./judge.js";
 import { createLog } from "./log.js";
 import { prefilterCandidates } from "./prefilter.js";
 import { externalSkillPath, lostSkills, scanTranscript, skillBody, skillFiles } from "./transcript.js";
@@ -124,7 +124,10 @@ export default function (pi: ExtensionAPI): void {
       }
       const digest = settings.context ? buildDigest(branch, contextStart, prompt) : undefined;
       fields.contextChars = digest?.length ?? 0;
-      const query = digest ? `${prompt}\n${digest}` : prompt;
+      // Shortlist on the text the judge will see: a skill matched only in the
+      // omitted middle of a long prompt would take a slot the judge cannot fill.
+      const judged = clipPrompt(prompt);
+      const query = digest ? `${judged}\n${digest}` : judged;
       const shortlist = settings.prefilterLimit > 0
         ? prefilterCandidates(query, remaining, settings.prefilterLimit).kept
         : remaining;

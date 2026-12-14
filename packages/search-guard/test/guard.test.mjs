@@ -80,6 +80,18 @@ test("an agent is stopped at most twice in a row; a parallel batch counts once",
   assert.equal((await call(tool, { query: SOUP })).block, true);
 });
 
+test("quick sequential retries still reach the block limit", async () => {
+  const { call, decisions, clock } = load();
+  const outcomes = [];
+  // Eight retries two seconds apart: each is inside three seconds of the one before it.
+  for (let i = 0; i < 8; i++) {
+    outcomes.push((await call("mcp__firecrawl_search", { query: SOUP }))?.block === true ? "block" : "run");
+    clock.now += 2000;
+  }
+  assert.deepEqual(outcomes.slice(0, 5), ["block", "block", "block", "block", "run"]);
+  assert.ok(decisions.some(entry => entry.decision === "allow_after_teach"));
+});
+
 test("a good query resets the count, and agents are counted separately", async () => {
   const { call, clock } = load();
   const tool = "mcp__firecrawl_search";

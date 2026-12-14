@@ -28,7 +28,7 @@ const DEFAULT_TOOLS: Readonly<Record<string, ToolProfile>> = {
 
 /** An agent is stopped at most this many times in a row; its next call then runs. */
 const MAX_CONSECUTIVE_BLOCKS = 2;
-/** Blocks this close together are one batch of parallel calls and count once. */
+/** Blocks within this long of the first one are one batch of parallel calls and count once. */
 const BATCH_WINDOW_MS = 3000;
 const MAX_TRACKED_AGENTS = 500;
 
@@ -105,7 +105,8 @@ function readConfig(agentDir: string): SearchGuardConfig {
 
 interface Strikes {
   count: number;
-  lastBlockAt: number;
+  /** When the current batch of blocks began. Later blocks in the batch do not move it. */
+  batchStartAt: number;
   /** Set after the block limit is reached: calls until then run. */
   passUntil?: number;
 }
@@ -182,24 +183,29 @@ function register(pi: ExtensionAPI, options: GuardOptions): void {
 
     const at = now();
     const state = strikes.get(agentKey);
-    const sameBatch = state !== undefined && at - state.lastBlockAt <= BATCH_WINDOW_MS;
+    const sameBatch = state !== undefined && at - state.batchStartAt <= BATCH_WINDOW_MS;
     // An empty query can never run usefully, so it is always stopped.
     if (result.class !== "empty" && state !== undefined) {
       const passing = state.passUntil !== undefined && at <= state.passUntil;
       if (passing || (!sameBatch && state.count >= MAX_CONSECUTIVE_BLOCKS)) {
         // The whole parallel batch passes, not only its first call.
-        if (!passing) strikes.set(agentKey, { count: 0, lastBlockAt: 0, passUntil: at + BATCH_WINDOW_MS });
+        if (!passing) strikes.set(agentKey, { count: 0, batchStartAt: 0, passUntil: at + BATCH_WINDOW_MS });
         log({ ...base, decision: "allow_after_teach" });
         return;
       }
     }
-    const count = state !== undefined && sameBatch ? state.count : (state?.count ?? 0) + 1;
+    // The window is anchored to the batch's first block. Refreshing it on every
+    // block would let quick sequential retries stay in one batch forever and
+    // never reach the limit.
+    const next = state !== undefined && sameBatch
+      ? { count: state.count, batchStartAt: state.batchStartAt }
+      : { count: (state?.count ?? 0) + 1, batchStartAt: at };
     strikes.delete(agentKey);
     if (strikes.size >= MAX_TRACKED_AGENTS) {
       const oldest = strikes.keys().next().value;
       if (oldest !== undefined) strikes.delete(oldest);
     }
-    strikes.set(agentKey, { count, lastBlockAt: at });
+    strikes.set(agentKey, next);
     log({ ...base, decision: "block", reason: result.class === "empty" ? "empty_query" : result.class });
     return { block: true, reason: teachingMessage(event.toolName, profile, query, result) };
   });

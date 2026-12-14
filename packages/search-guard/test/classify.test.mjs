@@ -83,3 +83,11 @@ test("the message names the tool, quotes the query and shows a rewrite for that 
   const long = `${"keyword ".repeat(80)}end`;
   assert.ok(teachingMessage("mcp__tavily_search", "web", long, classifyQuery("web", long)).includes("…"));
 });
+
+test("contractions count as the function words they contain", () => {
+  for (const query of ["What's Kubernetes' biggest architectural tradeoff?", "What’s Kubernetes’ biggest architectural tradeoff?", "Why isn't Postgres logical replication keeping up?"]) {
+    assert.notEqual(classifyQuery("exa", query).class, "keyword_list", query);
+  }
+  // A possessive on a keyword does not turn a keyword list into a sentence.
+  assert.equal(classifyQuery("exa", "Kubernetes' scheduler architecture tradeoffs benchmark").class, "keyword_list");
+});

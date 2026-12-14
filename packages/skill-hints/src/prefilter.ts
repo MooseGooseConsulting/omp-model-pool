@@ -14,6 +14,9 @@ const ALPHANUMERIC = /[\p{L}\p{N}]/u;
 const UPPERCASE = /\p{Lu}/u;
 const LOWERCASE = /\p{Ll}/u;
 const DIGIT = /\p{N}/u;
+// Scripts written without spaces between words. A run of them is indexed as
+// overlapping character pairs, so a name inside a longer phrase still matches.
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
 function singular(token: string): string {
   // Strip a trailing plural "s" only where it cannot mangle common endings:
@@ -46,8 +49,20 @@ function tokenize(text: string): string[] {
     current = [];
     pluralAcronym = false;
   };
+  let unspaced: string[] = [];
+  const flushUnspaced = (): void => {
+    if (unspaced.length === 1) tokens.push(unspaced[0] as string);
+    for (let j = 0; j + 1 < unspaced.length; j++) tokens.push(`${unspaced[j]}${unspaced[j + 1]}`);
+    unspaced = [];
+  };
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i] as string;
+    if (UNSPACED.test(ch)) {
+      flush();
+      unspaced.push(ch);
+      continue;
+    }
+    flushUnspaced();
     if (!ALPHANUMERIC.test(ch)) {
       flush();
       continue;
@@ -69,20 +84,25 @@ function tokenize(text: string): string[] {
     current.push(ch);
   }
   flush();
+  flushUnspaced();
   return tokens;
 }
 
+/**
+ * Whether the query names the skill. Token boundaries can differ between the
+ * two spellings ("OpenAI" splits into "open" + "ai", the skill name "openai"
+ * does not), so consecutive query tokens are compared run together.
+ */
 function mentionsName(queryTokens: readonly string[], nameTokens: readonly string[]): boolean {
-  if (!nameTokens.length || nameTokens.length > queryTokens.length) return false;
-  for (let start = 0; start <= queryTokens.length - nameTokens.length; start++) {
-    let matches = true;
-    for (let offset = 0; offset < nameTokens.length; offset++) {
-      if (queryTokens[start + offset] !== nameTokens[offset]) {
-        matches = false;
-        break;
-      }
+  const name = nameTokens.join("");
+  if (!name) return false;
+  for (let start = 0; start < queryTokens.length; start++) {
+    let joined = "";
+    for (let end = start; end < queryTokens.length && joined.length < name.length; end++) {
+      joined += queryTokens[end];
+      if (!name.startsWith(joined)) break;
+      if (joined === name) return true;
     }
-    if (matches) return true;
   }
   return false;
 }

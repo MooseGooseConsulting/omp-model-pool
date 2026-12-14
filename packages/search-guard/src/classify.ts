@@ -65,6 +65,9 @@ const OPERATOR_RE = /(?<![\w-])-?(?:site|inurl|intitle|filetype|ext|related):\S+
 /** Boolean connectives count as operators only in upper case ("TCP OR UDP" is rare; "cats or dogs" is prose). */
 const BOOLEAN_RE = /(?<![\w-])(?:OR|AND|NOT)(?![\w-])/g;
 
+/** Contraction endings, removed before a word is looked up. */
+const CONTRACTION_RE = /(?:n't|'(?:s|re|ve|ll|d|m))$/;
+
 /** Share of letters that must be ASCII for the English word list to apply. */
 const MIN_ASCII_LETTER_SHARE = 0.8;
 
@@ -102,13 +105,15 @@ export function classifyQuery(profile: ToolProfile, rawQuery: string, options: C
   }
   const words = text
     .toLowerCase()
+    .replace(/[\u2018\u2019\u02bc]/g, "'")
     .replace(/[^a-z0-9'\- ]+/g, " ")
     .split(/\s+/)
     .map(word => word.replace(/^['-]+|['-]+$/g, ""))
     .filter(Boolean);
   if (words.length < minWords) return { class: "short", ratio: 0, words: words.length, operators };
 
-  const functionWords = words.filter(word => FUNCTION_WORDS.has(word)).length;
+  // "what's", "isn't" and "they're" are function words with a suffix attached.
+  const functionWords = words.filter(word => FUNCTION_WORDS.has(word) || FUNCTION_WORDS.has(word.replace(CONTRACTION_RE, ""))).length;
   const ratio = functionWords / words.length;
   const rounded = Math.round(ratio * 100) / 100;
   if (ratio < ratioThreshold) return { class: "keyword_list", ratio: rounded, words: words.length, operators };

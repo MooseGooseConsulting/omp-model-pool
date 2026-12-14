@@ -27,8 +27,9 @@ omp plugin install model-pool@omp-model-pool skill-hints@omp-model-pool search-g
 npm run live:update
 ```
 
-That refreshes the marketplace from `main` and reinstalls the three plugins,
-whether or not a new version was released. Restart OMP afterwards. To let OMP
+That refreshes the marketplace from `main` and reinstalls each plugin you have
+installed, whether or not a new version was released; a plugin you did not
+install is skipped. Restart OMP afterwards. To let OMP
 do this by itself once a day, set `marketplace.autoUpdate: auto`; it then
 installs a plugin when its released version changes.
 

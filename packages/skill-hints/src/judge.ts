@@ -13,6 +13,11 @@ export function invokedSkill(prompt: string): string | undefined {
   return /^\[IMPORTANT: User invoked the "([^"\r\n]+)" skill; follow its instructions\. Full skill below\.\]\r?\n\r?\n/.exec(prompt)?.[1];
 }
 
+/** The part of a prompt the judge sees: all of it, or the head and tail of a long one. */
+export function clipPrompt(prompt: string): string {
+  return prompt.length > 4000 ? `${prompt.slice(0, 2500)}\n[...]\n${prompt.slice(-1500)}` : prompt;
+}
+
 export function buildRequest(prompt: string, candidates: readonly Candidate[], context?: string): JudgeRequest {
   const skills: Record<string, string> = Object.create(null);
   const questions: Record<string, Question> = Object.create(null);
@@ -29,7 +34,7 @@ export function buildRequest(prompt: string, candidates: readonly Candidate[], c
       },
     };
   }
-  const request = prompt.length > 4000 ? `${prompt.slice(0, 2500)}\n[...]\n${prompt.slice(-1500)}` : prompt;
+  const request = clipPrompt(prompt);
   return { state: { request, skills, ...(context === undefined ? {} : { context }) }, questions };
 }
 
@@ -59,11 +64,22 @@ export function scoreBand(p: number): "strong" | "possible" {
   return p >= 0.9 ? "strong" : "possible";
 }
 
+/**
+ * Whether the answer came from the configured lead model. The host can report
+ * a judge variant under its base id (`gpt-6-luna-decisions` answers as
+ * `gpt-6-luna`), so a served id that is the configured id minus its last
+ * `-suffix` counts as the same model. The provider must match when one is given.
+ */
 export function servedLeadModel(result: Pick<JudgeResult, "provider" | "model">, selector: string): boolean {
   const wanted = selector.trim().toLowerCase();
   if (!wanted) return false;
-  if (wanted.includes("/")) return `${result.provider}/${result.model}`.toLowerCase() === wanted;
-  return result.model.toLowerCase() === wanted;
+  const slash = wanted.indexOf("/");
+  const wantedProvider = slash === -1 ? undefined : wanted.slice(0, slash);
+  const wantedModel = slash === -1 ? wanted : wanted.slice(slash + 1);
+  const served = result.model.toLowerCase();
+  if (wantedProvider !== undefined && result.provider.toLowerCase() !== wantedProvider) return false;
+  const lastDash = wantedModel.lastIndexOf("-");
+  return served === wantedModel || (lastDash > 0 && served === wantedModel.slice(0, lastDash));
 }
 
 export type LeadModelOutcome = "served" | "substituted" | "rejected";
