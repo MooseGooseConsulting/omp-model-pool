@@ -1749,6 +1749,16 @@ export function __testSeedSessionPin(sessionId: string, poolName: string, select
   sessionPins.set(pinKey(sessionId, poolName), selector);
 }
 
+/** Test-only: resolve the member a direct `pool/<name>` request would be sent to. */
+export async function __testForwardTarget(poolName: string, sessionId: string | undefined): Promise<string> {
+  return (await forwardTarget(poolName, sessionId)).selector;
+}
+
+/** Test-only: the pick snapshot that skips one member. */
+export function __testWithoutMember(pool: string[], eligible: boolean[], excluded: string | undefined, identify?: (selector: string) => string): boolean[] {
+  return withoutMember(pool, eligible, excluded, identify);
+}
+
 /** Test-only: read one session's direct-request pin. */
 export function __testSessionPin(sessionId: string, poolName: string): string | undefined {
   return sessionPins.get(pinKey(sessionId, poolName));
@@ -1789,18 +1799,33 @@ async function forwardTarget(poolName: string, sessionId: string | undefined): P
     // of streaming on two models at once. A failed member from the last attempt
     // is skipped while another eligible member remains, even when the shared
     // cursor would otherwise land on it again.
-    const pickAvailability = withoutMember(pool, availability.eligible, avoid);
+    const pickAvailability = withoutMember(pool, availability.eligible, avoid, (member) => memberIdentity(models, member));
     selector = await pickOnceForPin(sessionPinKey, async () => {
       const persistence = { enabled: activeConfig.persistCounters, stateFile: activeConfig.stateFile };
       const pick = await enqueueRoleTurn(poolName, () => pickForPool(api, poolName, pool, { ...availability, eligible: pickAvailability }, persistence));
       if (pick === undefined) throw new Error(`model-pool: no authenticated model available in pool "${poolName}"`);
       return pick.picked;
     });
+    // The pool can be edited while the pick is pending. A member that has left
+    // it must not receive the request, so drop the pin and let the caller's
+    // retry pick from the current pool.
+    if (activeConfig.pools[poolName]?.includes(selector) !== true) {
+      if (sessionPinKey !== undefined) forgetPinKey(sessionPinKey);
+      throw new Error(`model-pool: ${selector} left pool "${poolName}" while it was being picked`);
+    }
     if (sessionPinKey !== undefined) sessionAvoids.delete(sessionPinKey);
     safeLog(api, "info", `[model-pool] forwarding pool/${poolName} → ${selector}${sessionPinKey === undefined ? " (one-shot)" : " (pinned for this session)"}`);
   }
 
-  const model = models.resolve(selector);
+  let model: ModelLike | undefined;
+  try {
+    model = models.resolve(selector);
+  } catch (err) {
+    // A registry that throws for the chosen member is a failure of that
+    // member: release the pin here, because the caller has no selector yet.
+    forgetFailedPin(poolName, sessionId, selector);
+    throw err;
+  }
   if (!model || model.provider === POOL_PROVIDER) {
     // A registry that stopped resolving the chosen member must not keep the
     // session pinned to it; the next request skips it too.
@@ -2376,28 +2401,42 @@ function filterAvailable(selectors: string[], models: ModelsQuery | undefined): 
 }
 
 /**
- * A pick snapshot that skips one member, used to move a session off a member
- * that just failed. If the excluded member is the only eligible one, the
- * snapshot is returned unchanged: retrying it beats failing with no target.
+ * The model a selector reaches, for telling two selectors of one model apart
+ * from two models. Falls back to the selector when the registry cannot say.
  */
-function withoutMember(pool: string[], eligible: boolean[], excluded: string | undefined): boolean[] {
-  if (excluded === undefined) return eligible;
-  let hasExcludedEligible = false;
-  const alternatives = new Set<string>();
-  for (let i = 0; i < eligible.length; i++) {
-    if (eligible[i] !== true) continue;
-    const selector = pool[i];
-    if (selector === undefined) continue;
-    if (selector === excluded) {
-      hasExcludedEligible = true;
-    } else {
-      alternatives.add(selector);
-    }
+function memberIdentity(models: ModelsQuery | undefined, selector: string): string {
+  try {
+    const resolved = models?.resolve(selector);
+    const identity = resolved === undefined ? "" : modelIdentity(resolved);
+    return identity.length > 0 ? identity : selector;
+  } catch {
+    return selector;
   }
-  if (hasExcludedEligible !== true || alternatives.size === 0) return eligible;
+}
+
+/**
+ * A pick snapshot that skips one member, used to move a session off a member
+ * that just failed. Entries are compared by the model they reach (`identify`),
+ * so the same model under another selector, such as a second thinking level,
+ * is skipped too and does not count as an alternative. If no other model is
+ * eligible, the snapshot is returned unchanged: retrying beats failing with no
+ * target.
+ */
+function withoutMember(pool: string[], eligible: boolean[], excluded: string | undefined, identify: (selector: string) => string = (selector) => selector): boolean[] {
+  if (excluded === undefined) return eligible;
+  const excludedIdentity = identify(excluded);
+  const sameModel = (selector: string | undefined) => selector !== undefined && (selector === excluded || identify(selector) === excludedIdentity);
+  let hasExcludedEligible = false;
+  let hasAlternative = false;
+  for (let i = 0; i < eligible.length; i++) {
+    if (eligible[i] !== true || pool[i] === undefined) continue;
+    if (sameModel(pool[i])) hasExcludedEligible = true;
+    else hasAlternative = true;
+  }
+  if (hasExcludedEligible !== true || hasAlternative !== true) return eligible;
   const narrowed = eligible.slice();
   for (let i = 0; i < narrowed.length; i++) {
-    if (pool[i] === excluded) narrowed[i] = false;
+    if (sameModel(pool[i])) narrowed[i] = false;
   }
   return narrowed;
 }
