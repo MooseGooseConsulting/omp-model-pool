@@ -2,9 +2,9 @@
 
 Suggests up to three relevant skills for a prompt without loading them, showing each description up to 300 characters. Hints name every skill as `skill://<name>`, and when external skills are enabled (see below), the extension also redirects that read to the file for skills OMP has not loaded itself. After compaction, it reminds the agent about skills whose instructions or unread suggestions fell out of context.
 
-From the repository root, run `omp plugin link ./packages/skill-hints`, then start a new OMP session. If you already installed the standalone extension, disable that copy before linking this package to avoid duplicate hints.
+Install it from this repository's marketplace (see the [repository README](../../README.md#install)), then start a new OMP session. If you already installed the standalone extension, disable that copy first to avoid duplicate hints.
 
-Upgrading? Run `omp plugin uninstall omp-skill-selector`, then link the new path.
+Upgrading from `omp-skill-selector`? Run `omp plugin uninstall omp-skill-selector` first.
 
 - `SKILL_HINTS_TIMEOUT_MS` sets the native judge timeout in milliseconds (default: `2000`).
 - `SKILL_HINTS_DEBUG` adds up to 300 characters of the judge's error message to failure lines in the log when set to a nonempty value. A provider error can quote the request, so with this on the log may contain parts of the prompt or the conversation digest. Leave it unset unless you are debugging.
@@ -24,15 +24,59 @@ You can still invoke excluded skills yourself.
 
 ## Match threshold
 
-A skill is suggested when the judge scores it at `0.8` or higher (three skills at most). To change the bar, set `threshold` in the same file to a number above 0 and at most 1:
+A skill is suggested when the judge scores it at the threshold or higher (three skills at most). Main-chat prompts and subagent prompts have separate bars: `threshold` applies to your own prompts (default `0.8`), and `subagentThreshold` applies to prompts handed to subagents (default `0.9`). Set either one to a number above 0 and at most 1:
 
 ```json
-{ "threshold": 0.9, "exclude": ["grill-me"] }
+{ "threshold": 0.9, "subagentThreshold": 0.95, "exclude": ["grill-me"] }
+```
+
+## Scores in hints
+
+By default a hint describes each match in plain words — strong or possible — instead of showing the judge's number. Set `showScores` to `true` to show the numeric score next to each skill instead:
+
+```json
+{ "showScores": true }
+```
+
+## Judge model
+
+By default the judge uses whatever model OMP's judge settings resolve to. Set `judgeLeadModel` to a full `provider/model` name to ask for that model first:
+
+```json
+{ "judgeLeadModel": "provider/model-name" }
+```
+
+If that model does not answer and OMP falls back to another judge, the other model's answer is used, and the log records one `lead-model-substituted` entry per session naming both models. A lead model that is down therefore costs some speed, not every hint.
+
+To discard any answer that did not come from the lead model, also set `strictLeadModel`:
+
+```json
+{ "judgeLeadModel": "provider/model-name", "strictLeadModel": true }
+```
+
+In strict mode each discarded answer is logged as a `judge-model-mismatch` skip. OMP can report a judge variant under its base name (`gpt-6-luna-decisions` answers as `gpt-6-luna`); an answer whose model is the configured name without its last `-suffix` counts as the lead model. Use it only for comparing judges: while the lead model is unavailable, strict mode produces no hints at all.
+
+## When the judge stops working
+
+If five hint attempts in a row produce nothing (timeouts, errors, or strict-mode mismatches), the extension shows one warning and logs a `judge-degraded` entry. The count is shared by the main agent and its subagents, since they use the same judge; if the fifth failure happens in a subagent that cannot show a warning, the next agent that can shows it. The warning says whether the latest failure was the judge or came before it (listing or shortlisting skills), and each `judge-failed` log entry carries the same `stage`. The warning repeats only after a judgment has worked again and five more attempts have failed.
+
+A hint has 2 seconds to be judged (`SKILL_HINTS_TIMEOUT_MS` changes that). OMP gives each judge model `judgment.attemptTimeoutMs` before it moves to the next one in the `judge` fallback chain, and that defaults to 3 seconds: longer than the hint budget, so a slow or failing first judge uses the whole budget and the fallback never answers. If you rely on a fallback judge, set the attempt timeout below the budget:
+
+```
+omp config set judgment.attemptTimeoutMs 1000
+```
+
+## Prefilter
+
+Before the judge runs, the remaining candidates are narrowed with a quick BM25 keyword ranking of your prompt — plus the conversation digest, when one is included — against each skill's name and description. The default shortlist is 12: when more than 12 candidates remain, only the top 12 with a positive lexical match reach the judge, while a catalog at or under the limit is judged in full. If nothing matches lexically, every remaining candidate is sent instead, so an unusual prompt still gets a full judge pass. Set `prefilterLimit` to a different shortlist size (0 to 100), or to `0` to turn the prefilter off and judge every candidate:
+
+```json
+{ "prefilterLimit": 0 }
 ```
 
 ## Subagents
 
-Prompts handed to subagents are judged and hinted like your own. To hint only the main chat, set `subagents` to `false` in the same file:
+Prompts handed to subagents are judged and hinted like your own, against the separate `subagentThreshold` bar (default `0.9`; see Match threshold). To hint only the main chat, set `subagents` to `false` in the same file:
 
 ```json
 { "subagents": false }
@@ -50,7 +94,7 @@ This scans ancestor `.agents/skills` directories and `~/.claude/skills` recursiv
 
 ## What the judge sees
 
-The judge receives your current prompt, the candidate skills' descriptions, and by default a digest of the recent conversation still in context. The digest includes up to two previous user messages (300 characters each), the latest assistant turn's last 12 tool names and intent labels, and the last 400 characters of its final reply. It omits tool arguments, tool results, and thinking, and is capped at 2,500 characters. The judge uses it to understand the current prompt, not to suggest skills for work already finished.
+The judge receives your current prompt, the shortlisted candidate skills' descriptions, and by default a digest of the recent conversation still in context. The digest includes up to two previous user messages (300 characters each), the latest assistant turn's last 12 tool names and intent labels, and the last 400 characters of its final reply. It omits tool arguments, tool results, and thinking, and is capped at 2,500 characters. The judge uses it to understand the current prompt, not to suggest skills for work already finished.
 
 To send only the prompt and skill descriptions, set `context` to `false` in `<agentDir>/skill-hints/config.json`:
 

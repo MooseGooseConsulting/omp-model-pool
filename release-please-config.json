@@ -1,0 +1,21 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "node",
+  "include-component-in-tag": true,
+  "bump-minor-pre-major": true,
+  "bootstrap-sha": "dfdf4f719bef1bdb91a084519130007f39d2ae7b",
+  "plugins": [
+    "node-workspace"
+  ],
+  "packages": {
+    "packages/model-pool": {
+      "component": "omp-model-pool"
+    },
+    "packages/skill-hints": {
+      "component": "omp-skill-hints"
+    },
+    "packages/search-guard": {
+      "component": "omp-search-guard"
+    }
+  }
+}

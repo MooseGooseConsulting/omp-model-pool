@@ -1,0 +1,357 @@
+[
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "Cursor rules Always Agent Selected Apply Intelligently glob manually documentation current",
+    "class": "keyword_list"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "Claude Code hooks UserPromptSubmit hook additionalContext inject context documentation current 2026",
+    "class": "keyword_list"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "MCP deferred tool loading dynamic tool discovery search tools ToolSearch context saving documentation 2025 2026",
+    "class": "keyword_list"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "Anthropic Claude Code skills documentation progressive disclosure SKILL.md description model invocation December 2026 current version",
+    "class": "keyword_list"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "An engineering announcement from Anthropic describing how Claude discovers external tools on demand instead of loading every tool definition into context up front",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "The official Cursor documentation page that explains in prose the different kinds of project rules and who decides when each kind is applied to a conversation",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "The official Claude Code hooks reference page that explains in prose how a hook running when the user submits a prompt can add extra context for the model",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "The official Windsurf documentation page that explains in prose how rules and memories are activated before or during a Cascade conversation",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "The official GitHub documentation page that explains in prose how repository instruction files for Copilot are chosen for a chat based on the files being edited",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "A research paper description page that explains how large language models retrieve relevant tools from a large library using embedding similarity so only a few tool definitions enter context",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "Framework documentation that explains in prose how a smaller classifier model routes a user request to one specialist agent or prompt instead of giving every agent the full context",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "The official OpenAI documentation page that explains in prose how Codex discovers skills in a repository and when the model reads a skill body",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "A research paper page that measures how the position of relevant information inside a long context window affects whether a language model uses it",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "A research study page that measures how adding irrelevant or distracting instructions to a prompt changes whether a language model follows the instructions that matter",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "A practitioner write-up describing in specific detail what happened when they switched a coding agent setup from always loading instructions to loading them only when a file pattern matched",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "The open specification page that defines how agentskills packages describe themselves so a host can list every skill name and description before any skill is loaded",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "A practitioner blog post written by someone who runs Claude Code hooks in production and describes specific problems with hook injected context confusing the model",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "A research paper that trains or evaluates a router model which sends each prompt to a stronger or cheaper model based on a predicted score, with measured cost and quality tradeoffs",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "The official VS Code documentation page that explains in prose how Copilot Agent Mode discovers tools and keeps only relevant tool definitions in context when many extensions are installed",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "A research report that measures how language model accuracy falls as prompts get longer even when the needed information stays the same, with graphs of tokens against performance",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "In the last twelve months to December 2026, a Reddit thread where programmers who use Cursor every day argue about whether always-on rules waste context or prevent mistakes",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "As of December 2026, the official Microsoft documentation page that explains in prose how a kernel filters which plugin functions to offer a model using embedding similarity before a chat begins",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "As of December 2026, official VS Code release notes or documentation describing how Copilot in Agent Mode handles a very large number of MCP tools so the prompt does not overflow",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "As of December 2026, Anthropic engineering writing from the launch period explaining in prose why agent skills load in stages instead of all at once, with the three levels described",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "A Reddit discussion from the past twelve months to December 2026 where Cursor users debate whether project rules that apply to every chat are worth the context they consume",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_developer_search",
+    "query": "Proxmox VE management agent skill SKILL.md VMs containers API CLI safety checks",
+    "class": "keyword_list"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "arXiv 2611.35121 Decision Models as Rerankers paper tables benchmark",
+    "class": "borderline"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "Primary-source benchmark datasets, published leaderboards, or reproducible evaluation harnesses that actually compare multiple dedicated System One decision models (TypeSafe Jev-style): state plus typed choice, yes/no, or ordinal score questions, answer probabilities and calibration. Include benchmarks for decision models judging code relevance or other model outputs when the evaluator model itself is benchmarked. Find alternatives independent of Benchmark Heaven JevBench, Artificial Analysis Decision Index, the community Jev Decision Index, and DecisionBench; these names may serve as semantic anchors, not desired results.",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "(\"System One\" OR \"typed decisions\" OR \"decision models\" OR \"Jev-compatible\") (benchmark OR leaderboard OR evaluation OR dataset) (calibration OR \"answer probabilities\" OR \"yes/no\") (Jev OR Clef OR \"Perplexity Decider\" OR \"d3-mini\" OR \"Liquid AI\") -site:benchmarkheaven.com -site:artificialanalysis.ai -site:decisionbench.dev",
+    "class": "keyword_list"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "Find more benchmark leaderboards and published evaluations of specialized System One typed decision models that compare the actual decision quality of multiple systems such as TypeSafe Jev, Cloudflare Clef, Perplexity Decider and other dedicated judges. Look for source papers and repositories reporting accuracy, calibration, robustness or model judging on common tasks. Include work on code decisions and reward or response judging. Exclude pure latency studies and generic LLM leaderboards.",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_developer_search",
+    "query": "onshape-to-robot GitHub repository URDF generation examples",
+    "class": "keyword_list"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "Project docs and released checkpoint repositories for optimized native System One decision model inference on Apple Silicon Mac Studio (M-series Max or Ultra, MLX, Core ML or optimized community build) and AMD Ryzen AI Max+ 395 / N5 AI Pro Max Strix Halo (gfx1151 ROCm tuned iGPU or FastFlowLM XDNA 2 NPU). Find production-capable native typed decisions for higher scoring open models and compact alternatives. Search beyond d3: local Perplexity Decider v1.2 or Flash, Clef-Flash, Base Labs Elephant or Mammoth, StartLux, Kev, Fastino GLiDE, H2O-Lightning, Strands, and advanced d3 turbo or ultra. Look for exact weights and native HTTP where available.",
+    "class": "borderline"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "Primary GitHub model server repos and tested deployments for top open-weight typed System One decision models on one 24GB RTX 3090 and one 32GB RTX 5090 or RTX PRO 6000 Blackwell. Look beyond Decision 3: Torchcast Decision 31B or 4B, MetaDecision Rain, H2O Lightning, Karpo, Strands Decider 31B or 26B A4B, Base Labs Mammoth or Bison and Groundhog, Perplexity Decider, Fastino GLiDE, REAX, KnowLine. Find actual downloadable quant weights or adapter plus correct specialized serving head and measured or documented one-card recipes: NVFP4, FP8, INT8, INT4 GPTQ, EXL3, nInfer, OpenJev, SGLang, tuned vLLM or other optimized decision runtimes.",
+    "class": "borderline"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "Primary repository issues, tuned branch documentation and measured runs for native typed decision models System One inference on one Intel Arc Pro B70 32GB Battlemage (vLLM XPU extension, OpenVINO, SYCL Level Zero, Intel Vulkan cooperative-matrix custom kernels, patched llama.cpp or other specialized oneAPI backend), with model examples Clef-Flash, Kev 4B, d3 decision, Liquid d1-2B, Strands Decider, Perplexity Decider, Fastino GLiDE or OpenJev. Distinguish a typed decision head or systemone endpoint from generic chat and one GPU from dual tensor parallel.",
+    "class": "borderline"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "I am looking for an author who has actually deployed a downloadable typed decision model on a single GeForce RTX 3090 or RTX 5090 and published the software setup and working model artifact. The model should make probability judgments through the System One interface rather than write chat completions. I would also like to find comparable optimized configurations on the RTX PRO 6000 Blackwell.",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "Find posts or repositories by people running open-weight typed decision models locally on a Mac Studio with Apple Silicon or an AMD Ryzen AI Max Plus 395 mini PC. I want their actual setup for the System One decision interface and downloadable weights, especially when they have written or tuned Apple Metal, MLX, AMD GPU, or AMD NPU inference code for the model.",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "Find a project whose author has tried serving an open-weight typed decision model on a single Intel Arc Pro B70. I want the closest published evidence of the required Intel GPU tuning or driver setup, together with the model artifact and a System One decision endpoint, not just ordinary chat inference or tests across two cards.",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "Find a published deployment report in which someone runs a real System One typed decision server on the Radeon integrated GPU of a Ryzen AI Max Plus 395. If there is no such report, find the best documented tuned FastFlowLM decision server on that exact processor, including any larger quantized models the author actually measured.",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "Find the original release notes and community deployment guides for running Torchcast Decision 31B, H2O Lightning 31B, or Karpo Decision 31B as a local service. I want an author who reports using the actual trained decision head and a compressed checkpoint on one consumer GPU, or on a Mac, rather than the normal uncompressed cloud deployment.",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_advanced_exa",
+    "query": "actual robot repository SolidWorks Fusion Onshape assembly export to URDF then xacro generated robot.urdf.xacro links joints origins named frames CAD process real robot github Poppy Reachy PAL TIAGo Stretch calibrated URDF factory sensor positions",
+    "class": "keyword_list"
+  },
+  {
+    "tool": "mcp__exa_web_search_advanced_exa",
+    "query": "I want a robot project whose maintainers document how they selected mechanical references on their assembled design and exported the joint or sensor origins into a Xacro file. The most useful result shows the source assembly, conversion command, and resulting robot description together.",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "How can I tell what is wasting space in my Claude Code context window and make it fill more slowly? Practical ways people profile their own sessions to find noisy shell commands, redundant file reads, verbose MCP search results, unused tool definitions and skill instructions, then verify savings",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "Claude Code context profiler inspect existing JSONL sessions find biggest tool outputs repeated reads context waste per file per command context breakdown offline",
+    "class": "keyword_list"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "open source agentic robot cockpit web dashboard where an LLM agent and a human both control a ROS 2 robot, live 3D view, chat, MCP",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "Foxglove MCP server official AI agent integration Foxglove extension LLM",
+    "class": "keyword_list"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "github project: AI agent operating system for robots with web interface, teleop, maps, camera, LLM tool calls, ROS 2 Jazzy",
+    "class": "borderline"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "Claude Code or Codex controlling a physical robot via MCP, open source repo with dashboard, 2026",
+    "class": "borderline"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "ROS 2 MCP server with built-in web UI visualization for AI agents controlling real robots 2026",
+    "class": "borderline"
+  },
+  {
+    "tool": "mcp__exa_web_search_exa",
+    "query": "NASA JPL ROSA ROS agent alternatives 2026 agentic robotics frameworks comparison RAI dimos rosclaw",
+    "class": "keyword_list"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "robot control dashboard designed for AI agents and human operators",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "let an AI agent drive a real robot from a live visual interface",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "web dashboard for AI agents to monitor and drive a mobile robot with live 3D view and camera feeds",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "agent-first robotics cockpit launched 2026",
+    "class": "keyword_list"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "coding agent teleoperates a mobile robot through a web interface with live camera and 3D view",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "Show HN robot control interface for AI agents",
+    "class": "borderline"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "web dashboard that lets AI agents and humans drive the same robot",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "robot control dashboard for LLM agents site:news.ycombinator.com",
+    "class": "borderline"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "AI agent controlling a mobile robot from a web dashboard site:reddit.com",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "let Claude Code or Codex drive a real robot with a live visual dashboard",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "\"agent-first\" robot control interface",
+    "class": "keyword_list"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "mobile robot web cockpit 3D lidar view camera teleop agent chat",
+    "class": "keyword_list"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "robot teleoperation and monitoring platform with built-in AI agent operator",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_developer_search",
+    "query": "Browser cockpit for ROS 2 robots with 3D point cloud view, camera streams, teleop, and an AI agent that can send velocity commands or navigation goals",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_developer_search",
+    "query": "Open-source web UI where an LLM agent can see live sensor data and drive a mobile robot alongside a human operator",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "connect your robot and let an AI agent operate it while you watch live sensor views",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "people sharing tools that let an AI agent see and drive their ROS robot through a web dashboard",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "people sharing tools that let an AI agent see and drive their robot through a web dashboard",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "A visual control interface for mobile robots designed for AI agents as well as human operators, where an agent can watch live sensor data and drive the robot while a person supervises",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_developer_search",
+    "query": "Which projects provide a browser-based robot cockpit with live 3D sensor visualization, camera feeds and teleoperation, plus an interface an AI coding agent can use to observe and command the same robot?",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_search",
+    "query": "Commercial software that lets AI agents operate and monitor real robots through a live visual dashboard, with a human operator able to take over at any time",
+    "class": "semantic"
+  },
+  {
+    "tool": "mcp__firecrawl_developer_search",
+    "query": "How can a coding agent such as Claude Code drive a real ROS 2 robot while a human watches the same live 3D view and can take over?",
+    "class": "semantic"
+  }
+]

@@ -5,8 +5,9 @@ import { createCandidateSource, type Candidate } from "./candidates.js";
 import { buildConfigNotice, createConfigReader, isExcluded, splitCandidates, type ConfigNotice } from "./config.js";
 import { buildDigest } from "./digest.js";
 import { record, type CustomMessage, type ExtensionAPI, type ExtensionContext, type JudgeRequest } from "./host.js";
-import { askJudge, buildRequest, formatScore, hintMessage, invokedSkill, pick, type SpanAttributes } from "./judge.js";
+import { askJudge, buildRequest, clipPrompt, createFailureTracker, formatScore, hintMessage, invokedSkill, leadModelOutcome, pick, type SpanAttributes } from "./judge.js";
 import { createLog } from "./log.js";
+import { prefilterCandidates } from "./prefilter.js";
 import { externalSkillPath, lostSkills, scanTranscript, skillBody, skillFiles } from "./transcript.js";
 
 function promptFields(prompt: string) {
@@ -18,6 +19,9 @@ function isAdvisor({ id, name }: ExtensionContext["agent"]): boolean {
 }
 
 const deadlineExceeded = Symbol("skill-hints deadline exceeded");
+/** Judgments in a row that must produce nothing before the user is told. */
+const FAILURE_STREAK_LIMIT = 5;
+const MAX_TRACKED_SESSIONS = 200;
 type HintPromise = Promise<{ message: CustomMessage } | undefined>;
 
 export default function (pi: ExtensionAPI): void {
@@ -26,10 +30,30 @@ export default function (pi: ExtensionAPI): void {
   const candidates = createCandidateSource(pi, () => config.read().externalSkills);
   const writeLog = createLog(agentDir);
   let memo: { sessionId: string; key: string; promise: HintPromise } | undefined;
+  const failures = createFailureTracker(FAILURE_STREAK_LIMIT);
+  const substitutionLogged = new Set<string>();
 
   function log(ctx: ExtensionContext, sessionId: string, event: string, fields: Record<string, unknown>) {
     const { kind, name, id, parentId } = ctx.agent;
     writeLog(sessionId, event, { ...fields, agent: { kind, name, id, ...(parentId === undefined ? {} : { parentId }) } });
+  }
+
+  /**
+   * Hints that keep failing produce nothing and no other sign, so say so once
+   * per streak. The streak is shared by every agent in the process on purpose:
+   * they use one judge chain, and one working judgment shows it is alive.
+   */
+  function noteFailure(ctx: ExtensionContext, sessionId: string, last: string, stage: "before-judge" | "judge") {
+    if (failures.failure()) log(ctx, sessionId, "judge-degraded", { consecutive: FAILURE_STREAK_LIMIT, last, stage });
+    // A subagent may have nowhere to show a warning; it then stays due for the next agent that has.
+    if (!failures.warningDue() || typeof ctx.ui?.notify !== "function") return;
+    const advice = stage === "judge"
+      ? "Check the judge model and the skill-hints config."
+      : "The latest failure came before the judge was asked; check the skill catalog and hints.log.";
+    try {
+      ctx.ui.notify(`Skill hints: the last ${FAILURE_STREAK_LIMIT} attempts produced nothing (latest: ${last}), so no skills are being suggested. ${advice}`, "warning");
+      failures.warned();
+    } catch { /* A notice must not break the prompt. */ }
   }
 
   pi.setLabel("Skill hints");
@@ -77,9 +101,11 @@ export default function (pi: ExtensionAPI): void {
     }
     const folders: Record<string, number> = Object.create(null);
     const inContext: string[] = [];
-    const fields = { ...promptInfo, contextChars: 0, candidates: 0, excluded: 0, folders, inContext };
+    const fields = { ...promptInfo, contextChars: 0, candidates: 0, prefilterCandidates: 0, prefilterKept: 0, prefilterDropped: [] as string[], excluded: 0, folders, inContext };
     const timer = new AbortController();
     let ownPromise: HintPromise | undefined;
+    // Where a failure happened: listing and shortlisting skills, or asking the judge.
+    let stage: "before-judge" | "judge" = "before-judge";
     function timeLeft() {
       const ms = deadline - performance.now();
       if (ms <= 0) throw deadlineExceeded;
@@ -101,7 +127,7 @@ export default function (pi: ExtensionAPI): void {
         if (visible.has(skill.name)) inContext.push(skill.name);
         else remaining.push(skill);
       }
-      fields.candidates = remaining.length;
+      fields.prefilterCandidates = remaining.length;
       timeLeft();
       if (!remaining.length) {
         log(ctx, sessionId, "skip", { reason: "no-candidates", ...promptInfo });
@@ -109,15 +135,40 @@ export default function (pi: ExtensionAPI): void {
       }
       const digest = settings.context ? buildDigest(branch, contextStart, prompt) : undefined;
       fields.contextChars = digest?.length ?? 0;
-      const request = buildRequest(prompt, remaining, digest);
-      const { threshold } = settings;
-      const key = createHash("sha256").update(JSON.stringify([request.state, remaining.map(skill => skill.ref), threshold])).digest("hex");
+      // Shortlist on the text the judge will see: a skill matched only in the
+      // omitted middle of a long prompt would take a slot the judge cannot fill.
+      const judged = clipPrompt(prompt);
+      const query = digest ? `${judged}\n${digest}` : judged;
+      const shortlist = settings.prefilterLimit > 0
+        ? prefilterCandidates(query, remaining, settings.prefilterLimit).kept
+        : remaining;
+      const keptRefs = new Set(shortlist.map(skill => skill.ref));
+      fields.prefilterDropped = remaining.filter(skill => !keptRefs.has(skill.ref)).map(skill => skill.name);
+      fields.prefilterKept = shortlist.length;
+      fields.candidates = shortlist.length;
+      timeLeft();
+      if (!shortlist.length) {
+        log(ctx, sessionId, "skip", { reason: "no-prefilter-candidates", ...fields });
+        return;
+      }
+      const request = buildRequest(prompt, shortlist, digest);
+      const threshold = ctx.agent.kind === "main" ? settings.threshold : settings.subagentThreshold;
+      const key = createHash("sha256").update(JSON.stringify([
+        request.state,
+        shortlist.map(skill => skill.ref),
+        threshold,
+        settings.judgeLeadModel ?? null,
+        settings.strictLeadModel,
+        settings.showScores,
+        settings.prefilterLimit,
+      ])).digest("hex");
       if (memo?.sessionId === sessionId && memo.key === key) {
+        stage = "judge";
         const hint = await memo.promise;
         timeLeft();
         return hint;
       }
-      ownPromise = judgeHint(remaining, request, threshold).catch(error => {
+      ownPromise = judgeHint(shortlist, request, threshold, settings.judgeLeadModel, settings.strictLeadModel, settings.showScores).catch(error => {
         evictOwnAttempt();
         throw error;
       });
@@ -127,8 +178,8 @@ export default function (pi: ExtensionAPI): void {
     function evictOwnAttempt() {
       if (ownPromise && memo?.promise === ownPromise) memo = undefined;
     }
-    async function judgeHint(remaining: Candidate[], request: JudgeRequest, threshold: number) {
-      for (const skill of remaining) {
+    async function judgeHint(shortlist: readonly Candidate[], request: JudgeRequest, threshold: number, judgeLeadModel: string | undefined, strictLeadModel: boolean, showScores: boolean) {
+      for (const skill of shortlist) {
         const root = path.dirname(path.dirname(skill.filePath));
         folders[root] = (folders[root] ?? 0) + 1;
       }
@@ -139,20 +190,67 @@ export default function (pi: ExtensionAPI): void {
       const outcome = new Promise<SpanAttributes>(resolve => {
         reportOutcome = resolve;
       });
-      const result = await askJudge(pi, ctx, request, timeoutMs, outcome);
+      stage = "judge";
+      const result = await askJudge(pi, ctx, request, timeoutMs, outcome, judgeLeadModel);
       timeLeft();
-      const { ranked, picked } = pick(result.answers, remaining, threshold);
+      const servedModel = `${result.provider}/${result.model}`;
+      const lead = leadModelOutcome(result, judgeLeadModel, strictLeadModel);
+      if (lead === "rejected" && judgeLeadModel) {
+        reportOutcome({
+          "skill_hints.threshold": threshold,
+          "skill_hints.candidates": shortlist.length,
+          "skill_hints.prefilterCandidates": fields.prefilterCandidates,
+          "skill_hints.prefilterKept": fields.prefilterKept,
+          "skill_hints.prefilterDropped": fields.prefilterDropped,
+          "skill_hints.hinted": [],
+          "skill_hints.scores": [],
+          "skill_hints.judgeLeadModel": judgeLeadModel,
+          "skill_hints.servedModel": servedModel,
+          "skill_hints.modelMismatch": "true",
+        });
+        log(ctx, sessionId, "skip", {
+          ...fields,
+          reason: "judge-model-mismatch",
+          judgeLeadModel,
+          servedModel,
+          provider: result.provider,
+          model: result.model,
+          ms: Math.round(performance.now() - start),
+        });
+        // A discarded fallback answer must not stay memoized: with an
+        // unchanged request, a retry would reuse this skip forever instead
+        // of re-judging once the pinned model recovers.
+        evictOwnAttempt();
+        noteFailure(ctx, sessionId, "judge-model-mismatch", "judge");
+        return undefined;
+      }
+      // Another model answered for the configured one. Its answer is used; the
+      // swap is recorded once per session so a dead lead model is visible.
+      if (lead === "substituted" && !substitutionLogged.has(sessionId)) {
+        if (substitutionLogged.size >= MAX_TRACKED_SESSIONS) substitutionLogged.clear();
+        substitutionLogged.add(sessionId);
+        log(ctx, sessionId, "lead-model-substituted", { judgeLeadModel, servedModel });
+      }
+      failures.success();
+      const { ranked, picked } = pick(result.answers, shortlist, threshold);
       reportOutcome({
         "skill_hints.threshold": threshold,
-        "skill_hints.candidates": remaining.length,
+        "skill_hints.candidates": shortlist.length,
+        "skill_hints.prefilterCandidates": fields.prefilterCandidates,
+        "skill_hints.prefilterKept": fields.prefilterKept,
+        "skill_hints.prefilterDropped": fields.prefilterDropped,
+        ...(judgeLeadModel === undefined ? {} : { "skill_hints.judgeLeadModel": judgeLeadModel }),
+        ...(lead === "substituted" ? { "skill_hints.servedModel": servedModel, "skill_hints.leadSubstituted": "true" } : {}),
         "skill_hints.hinted": picked.map(({ skill }) => skill.name),
         "skill_hints.scores": ranked.slice(0, 5).map(({ skill, p }) => `${skill.name}=${formatScore(p)}`),
       });
-      const hint = hintMessage(picked);
+      const hint = hintMessage(picked, showScores);
       timeLeft();
       log(ctx, sessionId, "judge", {
         ...fields,
-        model: `${result.provider}/${result.model}`,
+        model: servedModel,
+        ...(judgeLeadModel === undefined ? {} : { judgeLeadModel }),
+        ...(lead === "substituted" ? { substituted: true } : {}),
         ms: Math.round(performance.now() - start),
         top: ranked.slice(0, 5).map(({ skill, p }) => [skill.name, p]),
         hinted: picked.map(({ skill }) => skill.name),
@@ -169,9 +267,12 @@ export default function (pi: ExtensionAPI): void {
       // Provider errors may echo request text, so the message is logged only when debugging is asked for.
       const timedOut = error === deadlineExceeded || performance.now() >= deadline || record(error)?.name === "TimeoutError";
       const name = record(error)?.name;
+      const label = timedOut ? "timeout" : typeof name === "string" ? name : "unknown";
+      noteFailure(ctx, sessionId, label, stage);
       log(ctx, sessionId, "judge-failed", {
         ...fields,
-        error: timedOut ? "timeout" : typeof name === "string" ? name : "unknown",
+        error: label,
+        stage,
         ...(process.env.SKILL_HINTS_DEBUG && error instanceof Error ? { detail: error.message.slice(0, 300) } : {}),
         ms: Math.round(performance.now() - start),
       });

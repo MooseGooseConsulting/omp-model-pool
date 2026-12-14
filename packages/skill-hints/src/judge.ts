@@ -13,6 +13,11 @@ export function invokedSkill(prompt: string): string | undefined {
   return /^\[IMPORTANT: User invoked the "([^"\r\n]+)" skill; follow its instructions\. Full skill below\.\]\r?\n\r?\n/.exec(prompt)?.[1];
 }
 
+/** The part of a prompt the judge sees: all of it, or the head and tail of a long one. */
+export function clipPrompt(prompt: string): string {
+  return prompt.length > 4000 ? `${prompt.slice(0, 2500)}\n[...]\n${prompt.slice(-1500)}` : prompt;
+}
+
 export function buildRequest(prompt: string, candidates: readonly Candidate[], context?: string): JudgeRequest {
   const skills: Record<string, string> = Object.create(null);
   const questions: Record<string, Question> = Object.create(null);
@@ -29,7 +34,7 @@ export function buildRequest(prompt: string, candidates: readonly Candidate[], c
       },
     };
   }
-  const request = prompt.length > 4000 ? `${prompt.slice(0, 2500)}\n[...]\n${prompt.slice(-1500)}` : prompt;
+  const request = clipPrompt(prompt);
   return { state: { request, skills, ...(context === undefined ? {} : { context }) }, questions };
 }
 
@@ -55,11 +60,79 @@ export function shortenDescription(description: string): string {
 export function formatScore(p: number): string {
   return (Math.round(p * 100) / 100).toFixed(2);
 }
+export function scoreBand(p: number): "strong" | "possible" {
+  return p >= 0.9 ? "strong" : "possible";
+}
 
-export function hintMessage(picked: readonly ScoredSkill[]): { message: CustomMessage } | undefined {
+/**
+ * Whether the answer came from the configured lead model. The host can report
+ * a judge variant under its base id (`gpt-6-luna-decisions` answers as
+ * `gpt-6-luna`), so a served id that is the configured id minus its last
+ * `-suffix` counts as the same model. The provider must match when one is given.
+ */
+export function servedLeadModel(result: Pick<JudgeResult, "provider" | "model">, selector: string): boolean {
+  const wanted = selector.trim().toLowerCase();
+  if (!wanted) return false;
+  const slash = wanted.indexOf("/");
+  const wantedProvider = slash === -1 ? undefined : wanted.slice(0, slash);
+  const wantedModel = slash === -1 ? wanted : wanted.slice(slash + 1);
+  const served = result.model.toLowerCase();
+  if (wantedProvider !== undefined && result.provider.toLowerCase() !== wantedProvider) return false;
+  const lastDash = wantedModel.lastIndexOf("-");
+  return served === wantedModel || (lastDash > 0 && served === wantedModel.slice(0, lastDash));
+}
+
+export type LeadModelOutcome = "served" | "substituted" | "rejected";
+
+/**
+ * What to do with an answer given the configured lead model: `served` when no
+ * lead is set or it answered, `substituted` when another model answered and
+ * its answer is used, `rejected` when strict mode discards that answer.
+ */
+export function leadModelOutcome(result: Pick<JudgeResult, "provider" | "model">, selector: string | undefined, strict: boolean): LeadModelOutcome {
+  if (!selector || servedLeadModel(result, selector)) return "served";
+  return strict ? "rejected" : "substituted";
+}
+
+/**
+ * Counts judgments that produced nothing. `failure()` returns true once per
+ * streak, at the moment the streak reaches `limit`; `success()` ends the streak.
+ */
+/**
+ * Counts consecutive failed hint attempts. `failure()` is true once, when the
+ * streak reaches `limit`. The warning is tracked apart from that: it stays due
+ * until `warned()` is called, so a streak that reaches the limit in a context
+ * with nowhere to show a warning is reported by the next context that can.
+ */
+export function createFailureTracker(limit: number): { failure(): boolean; warningDue(): boolean; warned(): void; success(): void } {
+  let streak = 0;
+  let warned = false;
+  return {
+    failure() {
+      streak++;
+      return streak === limit;
+    },
+    warningDue() {
+      return streak >= limit && !warned;
+    },
+    warned() {
+      warned = true;
+    },
+    success() {
+      streak = 0;
+      warned = false;
+    },
+  };
+}
+
+export function hintMessage(picked: readonly ScoredSkill[], showScores = false): { message: CustomMessage } | undefined {
   if (!picked.length) return;
-  const intro = "Skill hints: possibly relevant (match 0-1), not loaded. Read one if it fits; otherwise ignore.";
-  const blocks = picked.map(({ skill, p }) => `- ${skill.name} (match ${formatScore(p)}; read skill://${skill.name}): ${shortenDescription(skill.description)}`);
+  const intro = showScores
+    ? "Skill hints: possibly relevant (match 0-1), not loaded. Read one if it fits; otherwise ignore."
+    : "Skill hints: possibly relevant, not loaded. Read one if it fits; otherwise ignore.";
+  const blocks = picked.map(({ skill, p }) => showScores
+    ? `- ${skill.name} (match ${formatScore(p)}; read skill://${skill.name}): ${shortenDescription(skill.description)}`
+    : `- ${skill.name} (${scoreBand(p)} match; read skill://${skill.name}): ${shortenDescription(skill.description)}`);
   return { message: {
     customType: "skill-hint",
     display: true,
@@ -71,7 +144,7 @@ export function hintMessage(picked: readonly ScoredSkill[]): { message: CustomMe
 
 export type SpanAttributes = Record<string, string | number | string[]>;
 
-export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request: JudgeRequest, timeoutMs: number, outcome: Promise<SpanAttributes>): Promise<JudgeResult> {
+export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request: JudgeRequest, timeoutMs: number, outcome: Promise<SpanAttributes>, leadModel?: string): Promise<JudgeResult> {
   const deadline = performance.now() + timeoutMs;
   const signal = AbortSignal.timeout(timeoutMs);
   const checkDeadline = () => {
@@ -88,6 +161,7 @@ export async function askJudge(pi: ExtensionAPI, ctx: ExtensionContext, request:
     sessionModel: ctx.model,
     sessionId: ctx.sessionManager.getSessionId(),
     purpose: "skill-hints",
+    ...(leadModel !== undefined ? { leadModel } : {}),
     onUsage: journalJudgmentUsage(ctx.sessionManager),
     // Without this the host emits no `judgment` span, so the call is missing from exported traces.
     telemetry: {

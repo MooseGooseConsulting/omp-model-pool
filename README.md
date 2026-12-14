@@ -1,26 +1,72 @@
 # omp-model-pool
 
-This workspace contains two [oh-my-pi](https://github.com/can1357/oh-my-pi)
-extension packages:
+This workspace contains three [oh-my-pi](https://github.com/can1357/oh-my-pi)
+extension packages, and is also an OMP plugin marketplace that installs them:
 
-| Package | Extension | What it does |
+| Package | Plugin | What it does |
 |---|---|---|
-| [`packages/model-pool`](packages/model-pool) | `omp-model-pool` | Create a named model pool and select it in OMP or assign it to a role. |
-| [`packages/skill-hints`](packages/skill-hints) | `omp-skill-hints` | Suggest relevant skills for a prompt without loading them. Install and disable steps are in [its README](packages/skill-hints/README.md). |
+| [`packages/model-pool`](packages/model-pool) | `model-pool` | Create a named model pool and select it in OMP or assign it to a role. |
+| [`packages/skill-hints`](packages/skill-hints) | `skill-hints` | Suggest relevant skills for a prompt without loading them. |
+| [`packages/search-guard`](packages/search-guard) | `search-guard` | Teach agents to write semantic queries for Exa, Firecrawl and Tavily search. |
 
 ## Install
 
-Install the package:
+Add this repository as a marketplace, then install the plugins you want. OMP
+copies each plugin from the `main` branch into its own plugin cache, so a
+feature branch checked out on your machine never runs in your sessions.
 
 ```bash
-omp install ./packages/model-pool
-# or, from the package dir in a dev checkout: `omp install .`
-# or, for a dev checkout:
-omp --extension ./packages/model-pool/src/index.ts
+gh auth setup-git   # once, so git can read the private repository
+omp plugin marketplace add MooseGooseConsulting/omp-model-pool
+omp plugin install model-pool@omp-model-pool skill-hints@omp-model-pool search-guard@omp-model-pool
 ```
 
-The package declares `omp.extensions: ["./src/index.ts"]` in its manifest, so no
-OMP fork is required. Distribute it via npm or a Git/marketplace entry.
+### Update
+
+```bash
+npm run live:update
+```
+
+That refreshes the marketplace from `main` and reinstalls each plugin you have
+installed, whether or not a new version was released; a plugin you did not
+install is skipped. Restart OMP afterwards. To let OMP
+do this by itself once a day, set `marketplace.autoUpdate: auto`; it then
+installs a plugin when its released version changes.
+
+### Try a branch without installing it
+
+```bash
+omp --no-extensions -e ./packages/skill-hints
+```
+
+Do not `omp install ./packages/<name>` or `omp plugin link` a working checkout
+for daily use: that links the checkout, so whatever branch is checked out runs
+in every session.
+
+### Moving from a linked checkout
+
+If you linked the packages earlier, or copied `search-guard` into
+`~/.omp/agent/extensions/`, remove those first; a marketplace install is
+refused while a package of the same name is linked.
+
+```bash
+omp plugin uninstall omp-model-pool
+omp plugin uninstall omp-skill-hints
+rm -r ~/.omp/agent/extensions/search-guard
+rm ~/.omp/agent/rules/exa-firecrawl-no-search-operators.md
+```
+
+The rule file is no longer used: it blocked `site:` on Firecrawl, which
+supports it, and the guard now handles operators per tool.
+
+### Versions and releases
+
+Versions are bumped by [release-please](https://github.com/googleapis/release-please)
+from the commit messages on `main`. It keeps one release pull request open;
+merging it updates each changed package's `package.json` and `CHANGELOG.md`
+and tags the package, for example `omp-skill-hints-v0.2.0`. Nothing is
+published to npm. The release workflow needs the repository setting "Allow
+GitHub Actions to create and approve pull requests".
 
 ### Upgrading from a checkout that had `mistral-live`
 
