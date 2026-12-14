@@ -234,3 +234,13 @@ test("the startup notice warns when the config is invalid", t => {
     level: "warning",
   });
 });
+
+test("strictLeadModel defaults to off and must be a boolean", t => {
+  const reader = fixture(t);
+  assert.equal(reader.read().strictLeadModel, false);
+  assert.equal(writeConfig(reader, { judgeLeadModel: "google/gemini-decision-1" }).strictLeadModel, false);
+  assert.equal(writeConfig(reader, { judgeLeadModel: "google/gemini-decision-1", strictLeadModel: true }).strictLeadModel, true);
+  const broken = writeConfig(reader, '{"strictLeadModel":"yes"}');
+  assert.match(broken.error, /strictLeadModel must be true or false/);
+  assert.equal(broken.strictLeadModel, false);
+});

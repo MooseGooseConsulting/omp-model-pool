@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as path from "node:path";
 import test from "node:test";
-import { buildRequest, hintMessage, invokedSkill, pick, scoreBand, servedLeadModel, shortenDescription } from "../dist/judge.js";
+import { buildRequest, createFailureTracker, hintMessage, invokedSkill, leadModelOutcome, pick, scoreBand, servedLeadModel, shortenDescription } from "../dist/judge.js";
 
 function candidate(name, description = `Instructions for ${name}`) {
   return { name, description, filePath: `/skills/${name}/SKILL.md`, ref: `skill://${name}` };
@@ -159,4 +159,23 @@ test("servedLeadModel matches full provider/model and bare model selectors case-
   assert.equal(servedLeadModel(result, "google/gemini-decision-1/extra"), false);
   assert.equal(servedLeadModel(result, ""), false);
   assert.equal(servedLeadModel(result, "   "), false);
+});
+
+test("leadModelOutcome uses a fallback answer unless strict mode is on", () => {
+  const lead = { provider: "google", model: "gemini-decision-1" };
+  const fallback = { provider: "openai", model: "gpt-6-luna" };
+  assert.equal(leadModelOutcome(fallback, undefined, false), "served");
+  assert.equal(leadModelOutcome(fallback, undefined, true), "served");
+  assert.equal(leadModelOutcome(lead, "google/gemini-decision-1", true), "served");
+  assert.equal(leadModelOutcome(fallback, "google/gemini-decision-1", false), "substituted");
+  assert.equal(leadModelOutcome(fallback, "google/gemini-decision-1", true), "rejected");
+});
+
+test("createFailureTracker reports once per streak, when the streak reaches the limit", () => {
+  const tracker = createFailureTracker(3);
+  assert.deepEqual([tracker.failure(), tracker.failure(), tracker.failure(), tracker.failure()], [false, false, true, false]);
+  tracker.success();
+  assert.deepEqual([tracker.failure(), tracker.failure()], [false, false]);
+  tracker.success();
+  assert.deepEqual([tracker.failure(), tracker.failure(), tracker.failure()], [false, false, true]);
 });

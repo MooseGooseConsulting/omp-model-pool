@@ -2,9 +2,9 @@
 
 Suggests up to three relevant skills for a prompt without loading them, showing each description up to 300 characters. Hints name every skill as `skill://<name>`, and when external skills are enabled (see below), the extension also redirects that read to the file for skills OMP has not loaded itself. After compaction, it reminds the agent about skills whose instructions or unread suggestions fell out of context.
 
-From the repository root, run `omp plugin link ./packages/skill-hints`, then start a new OMP session. If you already installed the standalone extension, disable that copy before linking this package to avoid duplicate hints.
+Install it from this repository's marketplace (see the [repository README](../../README.md#install)), then start a new OMP session. If you already installed the standalone extension, disable that copy first to avoid duplicate hints.
 
-Upgrading? Run `omp plugin uninstall omp-skill-selector`, then link the new path.
+Upgrading from `omp-skill-selector`? Run `omp plugin uninstall omp-skill-selector` first.
 
 - `SKILL_HINTS_TIMEOUT_MS` sets the native judge timeout in milliseconds (default: `2000`).
 - `SKILL_HINTS_DEBUG` adds up to 300 characters of the judge's error message to failure lines in the log when set to a nonempty value. A provider error can quote the request, so with this on the log may contain parts of the prompt or the conversation digest. Leave it unset unless you are debugging.
@@ -40,13 +40,25 @@ By default a hint describes each match in plain words — strong or possible —
 
 ## Judge model
 
-By default the judge uses whatever model OMP's judge settings resolve to. Set `judgeLeadModel` to a full `provider/model` name to pin the judge to that exact model:
+By default the judge uses whatever model OMP's judge settings resolve to. Set `judgeLeadModel` to a full `provider/model` name to ask for that model first:
 
 ```json
 { "judgeLeadModel": "provider/model-name" }
 ```
 
-The pin is strict: a hint is used only when that exact model actually answered. If the judge falls back to a different model, the answer is discarded (the log records a `judge-model-mismatch` skip naming the expected and served models) rather than quietly substituting a model you did not ask for.
+If that model does not answer and OMP falls back to another judge, the other model's answer is used, and the log records one `lead-model-substituted` entry per session naming both models. A lead model that is down therefore costs some speed, not every hint.
+
+To discard any answer that did not come from the lead model, also set `strictLeadModel`:
+
+```json
+{ "judgeLeadModel": "provider/model-name", "strictLeadModel": true }
+```
+
+In strict mode each discarded answer is logged as a `judge-model-mismatch` skip. Use it only for comparing judges: while the lead model is unavailable, strict mode produces no hints at all.
+
+## When the judge stops working
+
+If five judgments in a row produce nothing (timeouts, errors, or strict-mode mismatches), the extension shows one warning in the session and logs a `judge-degraded` entry. The warning repeats only after the judge has worked again and then failed five more times.
 
 ## Prefilter
 

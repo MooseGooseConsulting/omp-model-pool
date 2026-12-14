@@ -66,6 +66,35 @@ export function servedLeadModel(result: Pick<JudgeResult, "provider" | "model">,
   return result.model.toLowerCase() === wanted;
 }
 
+export type LeadModelOutcome = "served" | "substituted" | "rejected";
+
+/**
+ * What to do with an answer given the configured lead model: `served` when no
+ * lead is set or it answered, `substituted` when another model answered and
+ * its answer is used, `rejected` when strict mode discards that answer.
+ */
+export function leadModelOutcome(result: Pick<JudgeResult, "provider" | "model">, selector: string | undefined, strict: boolean): LeadModelOutcome {
+  if (!selector || servedLeadModel(result, selector)) return "served";
+  return strict ? "rejected" : "substituted";
+}
+
+/**
+ * Counts judgments that produced nothing. `failure()` returns true once per
+ * streak, at the moment the streak reaches `limit`; `success()` ends the streak.
+ */
+export function createFailureTracker(limit: number): { failure(): boolean; success(): void } {
+  let streak = 0;
+  return {
+    failure() {
+      streak++;
+      return streak === limit;
+    },
+    success() {
+      streak = 0;
+    },
+  };
+}
+
 export function hintMessage(picked: readonly ScoredSkill[], showScores = false): { message: CustomMessage } | undefined {
   if (!picked.length) return;
   const intro = showScores

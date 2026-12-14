@@ -16,6 +16,8 @@ export interface ExclusionConfig {
   readonly subagentThreshold: number;
   /** Optional lead-model override for the judge; trimmed, non-empty when set. */
   readonly judgeLeadModel?: string;
+  /** Whether an answer from any model other than `judgeLeadModel` is discarded. */
+  readonly strictLeadModel: boolean;
   /** Whether hint lines carry their match scores. */
   readonly showScores: boolean;
   /** Max candidates sent to the judge (0 disables the prefilter cap). */
@@ -33,7 +35,7 @@ export interface ConfigNotice {
   level: "info" | "warning";
 }
 
-const emptyConfig: ExclusionConfig = { exclude: [], matchers: [], threshold: DEFAULT_THRESHOLD, subagentThreshold: 0.9, showScores: false, prefilterLimit: 12, externalSkills: false, subagents: true, context: true };
+const emptyConfig: ExclusionConfig = { exclude: [], matchers: [], threshold: DEFAULT_THRESHOLD, subagentThreshold: 0.9, strictLeadModel: false, showScores: false, prefilterLimit: 12, externalSkills: false, subagents: true, context: true };
 
 function compile(pattern: string): Matcher {
   const [prefix = "", ...parts] = pattern.toLowerCase().split("*");
@@ -61,10 +63,11 @@ function parse(text: string): ExclusionConfig {
   const value: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
   const object = record(value);
   if (!object || Array.isArray(value)) throw new Error("expected an object");
-  const { exclude = [], threshold = DEFAULT_THRESHOLD, subagentThreshold = 0.9, judgeLeadModel, showScores = false, prefilterLimit = 12, externalSkills = false, subagents = true, context = true } = object;
+  const { exclude = [], threshold = DEFAULT_THRESHOLD, subagentThreshold = 0.9, judgeLeadModel, strictLeadModel = false, showScores = false, prefilterLimit = 12, externalSkills = false, subagents = true, context = true } = object;
   if (typeof threshold !== "number" || !(threshold > 0 && threshold <= 1)) throw new Error("threshold must be a number above 0 and at most 1");
   if (typeof subagentThreshold !== "number" || !(subagentThreshold > 0 && subagentThreshold <= 1)) throw new Error("subagentThreshold must be a number above 0 and at most 1");
   if (judgeLeadModel !== undefined && (typeof judgeLeadModel !== "string" || !judgeLeadModel.trim())) throw new Error("judgeLeadModel must be a non-empty string");
+  if (typeof strictLeadModel !== "boolean") throw new Error("strictLeadModel must be true or false");
   if (typeof showScores !== "boolean") throw new Error("showScores must be true or false");
   if (typeof prefilterLimit !== "number" || !Number.isInteger(prefilterLimit) || prefilterLimit < 0 || prefilterLimit > 100) throw new Error("prefilterLimit must be an integer from 0 to 100");
   if (typeof subagents !== "boolean") throw new Error("subagents must be true or false");
@@ -74,7 +77,7 @@ function parse(text: string): ExclusionConfig {
     throw new Error("exclude must be an array of non-empty strings");
   }
   const trimmedJudgeLeadModel = typeof judgeLeadModel === "string" ? judgeLeadModel.trim() : undefined;
-  return { exclude, matchers: exclude.map(compile), threshold, subagentThreshold, ...(trimmedJudgeLeadModel === undefined ? {} : { judgeLeadModel: trimmedJudgeLeadModel }), showScores, prefilterLimit, externalSkills, subagents, context };
+  return { exclude, matchers: exclude.map(compile), threshold, subagentThreshold, ...(trimmedJudgeLeadModel === undefined ? {} : { judgeLeadModel: trimmedJudgeLeadModel }), strictLeadModel, showScores, prefilterLimit, externalSkills, subagents, context };
 }
 
 export function createConfigReader(agentDir: string): { path: string; read(): ExclusionConfig } {

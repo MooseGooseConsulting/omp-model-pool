@@ -5,7 +5,7 @@ import { createCandidateSource, type Candidate } from "./candidates.js";
 import { buildConfigNotice, createConfigReader, isExcluded, splitCandidates, type ConfigNotice } from "./config.js";
 import { buildDigest } from "./digest.js";
 import { record, type CustomMessage, type ExtensionAPI, type ExtensionContext, type JudgeRequest } from "./host.js";
-import { askJudge, buildRequest, formatScore, hintMessage, invokedSkill, pick, servedLeadModel, type SpanAttributes } from "./judge.js";
+import { askJudge, buildRequest, createFailureTracker, formatScore, hintMessage, invokedSkill, leadModelOutcome, pick, type SpanAttributes } from "./judge.js";
 import { createLog } from "./log.js";
 import { prefilterCandidates } from "./prefilter.js";
 import { externalSkillPath, lostSkills, scanTranscript, skillBody, skillFiles } from "./transcript.js";
@@ -19,6 +19,9 @@ function isAdvisor({ id, name }: ExtensionContext["agent"]): boolean {
 }
 
 const deadlineExceeded = Symbol("skill-hints deadline exceeded");
+/** Judgments in a row that must produce nothing before the user is told. */
+const FAILURE_STREAK_LIMIT = 5;
+const MAX_TRACKED_SESSIONS = 200;
 type HintPromise = Promise<{ message: CustomMessage } | undefined>;
 
 export default function (pi: ExtensionAPI): void {
@@ -27,10 +30,21 @@ export default function (pi: ExtensionAPI): void {
   const candidates = createCandidateSource(pi, () => config.read().externalSkills);
   const writeLog = createLog(agentDir);
   let memo: { sessionId: string; key: string; promise: HintPromise } | undefined;
+  const failures = createFailureTracker(FAILURE_STREAK_LIMIT);
+  const substitutionLogged = new Set<string>();
 
   function log(ctx: ExtensionContext, sessionId: string, event: string, fields: Record<string, unknown>) {
     const { kind, name, id, parentId } = ctx.agent;
     writeLog(sessionId, event, { ...fields, agent: { kind, name, id, ...(parentId === undefined ? {} : { parentId }) } });
+  }
+
+  /** A judge that keeps failing produces no hints and no other sign, so say so once per streak. */
+  function noteFailure(ctx: ExtensionContext, sessionId: string, last: string) {
+    if (!failures.failure()) return;
+    log(ctx, sessionId, "judge-degraded", { consecutive: FAILURE_STREAK_LIMIT, last });
+    try {
+      ctx.ui?.notify(`Skill hints: the last ${FAILURE_STREAK_LIMIT} judgments produced nothing (latest: ${last}), so no skills are being suggested. Check the judge model and the skill-hints config.`, "warning");
+    } catch { /* A notice must not break the prompt. */ }
   }
 
   pi.setLabel("Skill hints");
@@ -130,6 +144,7 @@ export default function (pi: ExtensionAPI): void {
         shortlist.map(skill => skill.ref),
         threshold,
         settings.judgeLeadModel ?? null,
+        settings.strictLeadModel,
         settings.showScores,
         settings.prefilterLimit,
       ])).digest("hex");
@@ -138,7 +153,7 @@ export default function (pi: ExtensionAPI): void {
         timeLeft();
         return hint;
       }
-      ownPromise = judgeHint(shortlist, request, threshold, settings.judgeLeadModel, settings.showScores).catch(error => {
+      ownPromise = judgeHint(shortlist, request, threshold, settings.judgeLeadModel, settings.strictLeadModel, settings.showScores).catch(error => {
         evictOwnAttempt();
         throw error;
       });
@@ -148,7 +163,7 @@ export default function (pi: ExtensionAPI): void {
     function evictOwnAttempt() {
       if (ownPromise && memo?.promise === ownPromise) memo = undefined;
     }
-    async function judgeHint(shortlist: readonly Candidate[], request: JudgeRequest, threshold: number, judgeLeadModel: string | undefined, showScores: boolean) {
+    async function judgeHint(shortlist: readonly Candidate[], request: JudgeRequest, threshold: number, judgeLeadModel: string | undefined, strictLeadModel: boolean, showScores: boolean) {
       for (const skill of shortlist) {
         const root = path.dirname(path.dirname(skill.filePath));
         folders[root] = (folders[root] ?? 0) + 1;
@@ -162,7 +177,9 @@ export default function (pi: ExtensionAPI): void {
       });
       const result = await askJudge(pi, ctx, request, timeoutMs, outcome, judgeLeadModel);
       timeLeft();
-      if (judgeLeadModel && !servedLeadModel(result, judgeLeadModel)) {
+      const servedModel = `${result.provider}/${result.model}`;
+      const lead = leadModelOutcome(result, judgeLeadModel, strictLeadModel);
+      if (lead === "rejected" && judgeLeadModel) {
         reportOutcome({
           "skill_hints.threshold": threshold,
           "skill_hints.candidates": shortlist.length,
@@ -172,14 +189,14 @@ export default function (pi: ExtensionAPI): void {
           "skill_hints.hinted": [],
           "skill_hints.scores": [],
           "skill_hints.judgeLeadModel": judgeLeadModel,
-          "skill_hints.servedModel": `${result.provider}/${result.model}`,
+          "skill_hints.servedModel": servedModel,
           "skill_hints.modelMismatch": "true",
         });
         log(ctx, sessionId, "skip", {
           ...fields,
           reason: "judge-model-mismatch",
           judgeLeadModel,
-          servedModel: `${result.provider}/${result.model}`,
+          servedModel,
           provider: result.provider,
           model: result.model,
           ms: Math.round(performance.now() - start),
@@ -188,8 +205,17 @@ export default function (pi: ExtensionAPI): void {
         // unchanged request, a retry would reuse this skip forever instead
         // of re-judging once the pinned model recovers.
         evictOwnAttempt();
+        noteFailure(ctx, sessionId, "judge-model-mismatch");
         return undefined;
       }
+      // Another model answered for the configured one. Its answer is used; the
+      // swap is recorded once per session so a dead lead model is visible.
+      if (lead === "substituted" && !substitutionLogged.has(sessionId)) {
+        if (substitutionLogged.size >= MAX_TRACKED_SESSIONS) substitutionLogged.clear();
+        substitutionLogged.add(sessionId);
+        log(ctx, sessionId, "lead-model-substituted", { judgeLeadModel, servedModel });
+      }
+      failures.success();
       const { ranked, picked } = pick(result.answers, shortlist, threshold);
       reportOutcome({
         "skill_hints.threshold": threshold,
@@ -198,6 +224,7 @@ export default function (pi: ExtensionAPI): void {
         "skill_hints.prefilterKept": fields.prefilterKept,
         "skill_hints.prefilterDropped": fields.prefilterDropped,
         ...(judgeLeadModel === undefined ? {} : { "skill_hints.judgeLeadModel": judgeLeadModel }),
+        ...(lead === "substituted" ? { "skill_hints.servedModel": servedModel, "skill_hints.leadSubstituted": "true" } : {}),
         "skill_hints.hinted": picked.map(({ skill }) => skill.name),
         "skill_hints.scores": ranked.slice(0, 5).map(({ skill, p }) => `${skill.name}=${formatScore(p)}`),
       });
@@ -205,8 +232,9 @@ export default function (pi: ExtensionAPI): void {
       timeLeft();
       log(ctx, sessionId, "judge", {
         ...fields,
-        model: `${result.provider}/${result.model}`,
+        model: servedModel,
         ...(judgeLeadModel === undefined ? {} : { judgeLeadModel }),
+        ...(lead === "substituted" ? { substituted: true } : {}),
         ms: Math.round(performance.now() - start),
         top: ranked.slice(0, 5).map(({ skill, p }) => [skill.name, p]),
         hinted: picked.map(({ skill }) => skill.name),
@@ -223,9 +251,11 @@ export default function (pi: ExtensionAPI): void {
       // Provider errors may echo request text, so the message is logged only when debugging is asked for.
       const timedOut = error === deadlineExceeded || performance.now() >= deadline || record(error)?.name === "TimeoutError";
       const name = record(error)?.name;
+      const label = timedOut ? "timeout" : typeof name === "string" ? name : "unknown";
+      noteFailure(ctx, sessionId, label);
       log(ctx, sessionId, "judge-failed", {
         ...fields,
-        error: timedOut ? "timeout" : typeof name === "string" ? name : "unknown",
+        error: label,
         ...(process.env.SKILL_HINTS_DEBUG && error instanceof Error ? { detail: error.message.slice(0, 300) } : {}),
         ms: Math.round(performance.now() - start),
       });
