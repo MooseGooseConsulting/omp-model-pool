@@ -26,17 +26,17 @@ Authoritative event reference:
 
 ## Install
 
-Dev / local link:
+Install it from this repository's marketplace; see the
+[repository README](../../README.md#install).
+
+To try a checkout without installing it:
 
 ```bash
-omp --extension ./packages/model-pool/src/index.ts
-# or
-omp install ./packages/model-pool
+omp --no-extensions -e ./packages/model-pool
 ```
 
 The manifest entry is `omp.extensions: ["./src/index.ts"]` in
-`package.json`; no OMP fork is required. Distribute via npm or a
-Git/marketplace entry.
+`package.json`; no OMP fork is required.
 
 ## Configure
 

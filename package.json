@@ -2,7 +2,7 @@
   "name": "omp-extensions",
   "version": "0.1.0",
   "private": true,
-  "description": "oh-my-pi extensions for selectable model pools and skill hints.",
+  "description": "oh-my-pi extensions for selectable model pools, skill hints and a semantic-search guard.",
   "type": "module",
   "workspaces": [
     "packages/*"
@@ -12,7 +12,8 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run build && node --test \"packages/*/test/*.test.mjs\" \"test/**/*.test.mjs\"",
     "test:e2e": "node test/e2e/run-e2e.mjs && node test/e2e/picker-rpc.mjs && node test/e2e/direct-pool.mjs",
-    "test:live": "npm run build && node test/live/run-live.mjs"
+    "test:live": "npm run build && node test/live/run-live.mjs",
+    "live:update": "omp plugin marketplace update omp-model-pool && omp plugin upgrade model-pool@omp-model-pool skill-hints@omp-model-pool search-guard@omp-model-pool"
   },
   "license": "MIT"
 }

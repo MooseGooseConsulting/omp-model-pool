@@ -1,0 +1,26 @@
+name: Release
+
+# Opens (and keeps up to date) one release pull request that bumps each
+# changed package's version and changelog from the commits on main. Merging
+# that pull request tags the packages, for example omp-skill-hints-v0.2.0.
+# Nothing is published to npm: OMP reads the version from each package.json
+# through .omp-plugin/marketplace.json.
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open or update the release pull request
+        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

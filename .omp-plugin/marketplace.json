@@ -1,0 +1,26 @@
+{
+  "name": "omp-model-pool",
+  "owner": {
+    "name": "MooseGooseConsulting"
+  },
+  "metadata": {
+    "description": "oh-my-pi extensions: selectable model pools, skill hints and a semantic-search guard."
+  },
+  "plugins": [
+    {
+      "name": "model-pool",
+      "source": "./packages/model-pool",
+      "description": "Create a named model pool and select it in OMP or assign it to a role."
+    },
+    {
+      "name": "skill-hints",
+      "source": "./packages/skill-hints",
+      "description": "Suggest relevant skills for a prompt without loading them."
+    },
+    {
+      "name": "search-guard",
+      "source": "./packages/search-guard",
+      "description": "Teach agents to write semantic queries for Exa, Firecrawl and Tavily search."
+    }
+  ]
+}
