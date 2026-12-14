@@ -2122,6 +2122,43 @@ describe("session pin lifecycle", () => {
     assert.equal(mod.__testSessionPin("keep-me", "slow"), undefined);
   });
 
+  it("skips every selector of the failed model, not only the failed selector", () => {
+    const identify = (selector) => selector.replace(/:.*$/, "");
+    const pool = ["p/a", "p/a:high", "p/b"];
+    assert.deepEqual(
+      mod.__testWithoutMember(pool, [true, true, true], "p/a", identify),
+      [false, false, true],
+      "the same model at another thinking level is not an alternative",
+    );
+    assert.deepEqual(
+      mod.__testWithoutMember(["p/a", "p/a:high"], [true, true], "p/a", identify),
+      [true, true],
+      "with no other model eligible, retrying beats failing",
+    );
+    assert.deepEqual(mod.__testWithoutMember(pool, [true, true, true], "p/a"), [false, true, true], "without a registry, selectors are compared as written");
+    assert.deepEqual(mod.__testWithoutMember(pool, [true, true, false], "p/a", identify), [true, true, false], "an ineligible model is not an alternative");
+  });
+
+  it("releases the pin when the registry throws for the pinned member", async () => {
+    const { pi, handlers } = makeHarness();
+    mod.default(pi, { pools: { slow: ["p/a", "p/b"] } });
+    const base = makeModels(["p/a", "p/b"]);
+    // The registry answers the availability check and then throws on the
+    // lookup that follows it, as an intermittent registry failure would.
+    let throwOnCall = 0;
+    const models = { ...base, resolve: (spec) => { if (spec === "p/a" && throwOnCall > 0 && --throwOnCall === 0) throw new Error("registry exploded"); return base.resolve(spec); } };
+    await handlers.before_subagent_spawn(
+      { type: "before_subagent_spawn", agent: "reviewer", invocationKind: "task", patterns: ["p/pinned"] },
+      { models },
+    );
+    mod.__testSeedSessionPin("throwing-session", "slow", "p/a");
+    assert.equal(await mod.__testForwardTarget("slow", "throwing-session"), "p/a", "a healthy pin is reused");
+    throwOnCall = 2;
+    await assert.rejects(mod.__testForwardTarget("slow", "throwing-session"), /registry exploded/);
+    assert.equal(mod.__testSessionPin("throwing-session", "slow"), undefined, "the failed member is no longer pinned");
+    assert.equal(await mod.__testForwardTarget("slow", "throwing-session"), "p/b", "the next request moves to the other member");
+  });
+
   it("keeps a pin while its member remains and drops it when the member leaves", async () => {
     const { pi } = makeHarness();
     mod.default(pi, { pools: { slow: ["p/a", "p/b"] } });
