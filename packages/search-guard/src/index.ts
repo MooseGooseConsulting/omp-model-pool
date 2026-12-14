@@ -1,0 +1,206 @@
+import { existsSync, readFileSync } from "node:fs";
+import * as path from "node:path";
+import {
+  classifyQuery,
+  DEFAULT_MIN_WORDS,
+  DEFAULT_RATIO_THRESHOLD,
+  teachingMessage,
+  type ToolProfile,
+} from "./classify.js";
+import { appendDecision } from "./log.js";
+
+/**
+ * search-guard: teaches agents to write semantic queries for paid search tools.
+ *
+ * Runs on `tool_call`, before the tool executes. A query that is a keyword
+ * list (or, on Exa, carries a search operator) is stopped with a message that
+ * shows how to write it as a sentence for that tool. Everything else passes.
+ * The check is deterministic: no judge model, no network, no timeout.
+ */
+
+const DEFAULT_TOOLS: Readonly<Record<string, ToolProfile>> = {
+  mcp__exa_web_search_exa: "exa",
+  mcp__exa_web_search_advanced_exa: "exa",
+  mcp__firecrawl_search: "web",
+  mcp__firecrawl_developer_search: "web",
+  mcp__tavily_search: "web",
+};
+
+/** An agent is stopped at most this many times in a row; its next call then runs. */
+const MAX_CONSECUTIVE_BLOCKS = 2;
+/** Blocks this close together are one batch of parallel calls and count once. */
+const BATCH_WINDOW_MS = 3000;
+const MAX_TRACKED_AGENTS = 500;
+
+export interface SearchGuardConfig {
+  enabled: boolean;
+  ratioThreshold: number;
+  minWords: number;
+  tools: Readonly<Record<string, ToolProfile>>;
+}
+
+export const DEFAULT_CONFIG: SearchGuardConfig = {
+  enabled: true,
+  ratioThreshold: DEFAULT_RATIO_THRESHOLD,
+  minWords: DEFAULT_MIN_WORDS,
+  tools: DEFAULT_TOOLS,
+};
+
+interface ExtensionContext {
+  agent?: { kind?: string; name?: string; id?: string };
+  sessionManager?: { getSessionId?(): string };
+}
+
+interface ExtensionAPI {
+  pi: { getAgentDir(): string };
+  setLabel?(label: string): void;
+  on(
+    event: "tool_call",
+    handler: (
+      event: { toolName: string; input: Record<string, unknown> },
+      ctx: ExtensionContext,
+    ) => Promise<{ block?: boolean; reason?: string } | undefined>,
+  ): void;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function parseConfig(value: unknown): SearchGuardConfig {
+  if (!isRecord(value)) return DEFAULT_CONFIG;
+  const { enabled, ratioThreshold, minWords, tools } = value;
+  const merged: Record<string, ToolProfile> = { ...DEFAULT_TOOLS };
+  if (isRecord(tools)) {
+    for (const [name, profile] of Object.entries(tools)) {
+      if (profile === "exa" || profile === "web") merged[name] = profile;
+      // `false` takes a default tool out of the guard.
+      else if (profile === false) delete merged[name];
+    }
+  }
+  return {
+    enabled: typeof enabled === "boolean" ? enabled : DEFAULT_CONFIG.enabled,
+    ratioThreshold:
+      typeof ratioThreshold === "number" && Number.isFinite(ratioThreshold) && ratioThreshold >= 0 && ratioThreshold <= 1
+        ? ratioThreshold
+        : DEFAULT_CONFIG.ratioThreshold,
+    minWords:
+      typeof minWords === "number" && Number.isInteger(minWords) && minWords >= 1 && minWords <= 50
+        ? minWords
+        : DEFAULT_CONFIG.minWords,
+    tools: merged,
+  };
+}
+
+function readConfig(agentDir: string): SearchGuardConfig {
+  if (process.env.SEARCH_GUARD_DISABLED === "1") return { ...DEFAULT_CONFIG, enabled: false };
+  const configPath = path.join(agentDir, "search-guard.json");
+  if (!existsSync(configPath)) return DEFAULT_CONFIG;
+  try {
+    return parseConfig(JSON.parse(readFileSync(configPath, "utf8").replace(/^﻿/, "")));
+  } catch {
+    return DEFAULT_CONFIG;
+  }
+}
+
+interface Strikes {
+  count: number;
+  lastBlockAt: number;
+  /** Set after the block limit is reached: calls until then run. */
+  passUntil?: number;
+}
+
+export interface GuardOptions {
+  /** Overrides the config file; used by tests. */
+  config?: SearchGuardConfig;
+  /** Receives every decision; defaults to the decision log file. */
+  log?: (entry: Record<string, unknown>) => void;
+  now?: () => number;
+}
+
+/** The extension entry point OMP loads. It takes no options, whatever a host passes after `pi`. */
+export default function searchGuard(pi: ExtensionAPI): void {
+  createSearchGuard()(pi);
+}
+
+export function createSearchGuard(options: GuardOptions = {}): (pi: ExtensionAPI) => void {
+  return pi => register(pi, options);
+}
+
+function register(pi: ExtensionAPI, options: GuardOptions): void {
+  const agentDir = pi.pi.getAgentDir();
+  const log = options.log ?? ((entry: Record<string, unknown>) => void appendDecision(agentDir, entry));
+  const now = options.now ?? (() => Date.now());
+  const strikes = new Map<string, Strikes>();
+  pi.setLabel?.("Search guard");
+
+  pi.on("tool_call", async (event, ctx) => {
+    const cfg = options.config ?? readConfig(agentDir);
+    if (!cfg.enabled) return;
+    const profile = Object.hasOwn(cfg.tools, event.toolName) ? cfg.tools[event.toolName] : undefined;
+    if (profile === undefined) return;
+
+    const input = event.input ?? {};
+    const query = typeof input.query === "string" ? input.query.trim() : "";
+    // Session and agent details are best-effort: a host without them must
+    // still get the check.
+    let sessionId = "";
+    try {
+      sessionId = ctx.sessionManager?.getSessionId?.() ?? "";
+    } catch {
+      sessionId = "";
+    }
+    let agent = { kind: "", name: "", id: "" };
+    try {
+      agent = { kind: ctx.agent?.kind ?? "", name: ctx.agent?.name ?? "", id: ctx.agent?.id ?? "" };
+    } catch {
+      agent = { kind: "", name: "", id: "" };
+    }
+
+    const result = classifyQuery(profile, query, { ratioThreshold: cfg.ratioThreshold, minWords: cfg.minWords });
+    const base = {
+      sessionId,
+      agent,
+      toolName: event.toolName,
+      profile,
+      class: result.class,
+      ratio: result.ratio,
+      words: result.words,
+      ...(result.operators.length ? { operators: result.operators } : {}),
+      // Only the query text is logged, never other arguments (on the empty
+      // path, their names only).
+      ...(query ? { query } : { inputKeys: Object.keys(input) }),
+    };
+    const agentKey = `${sessionId}\u0000${agent.id}\u0000${agent.name}`;
+    const wouldBlock = result.class === "empty" || result.class === "operator" || result.class === "keyword_list";
+
+    if (!wouldBlock) {
+      strikes.delete(agentKey);
+      log({ ...base, decision: "allow" });
+      return;
+    }
+
+    const at = now();
+    const state = strikes.get(agentKey);
+    const sameBatch = state !== undefined && at - state.lastBlockAt <= BATCH_WINDOW_MS;
+    // An empty query can never run usefully, so it is always stopped.
+    if (result.class !== "empty" && state !== undefined) {
+      const passing = state.passUntil !== undefined && at <= state.passUntil;
+      if (passing || (!sameBatch && state.count >= MAX_CONSECUTIVE_BLOCKS)) {
+        // The whole parallel batch passes, not only its first call.
+        if (!passing) strikes.set(agentKey, { count: 0, lastBlockAt: 0, passUntil: at + BATCH_WINDOW_MS });
+        log({ ...base, decision: "allow_after_teach" });
+        return;
+      }
+    }
+    const count = state !== undefined && sameBatch ? state.count : (state?.count ?? 0) + 1;
+    strikes.delete(agentKey);
+    if (strikes.size >= MAX_TRACKED_AGENTS) {
+      const oldest = strikes.keys().next().value;
+      if (oldest !== undefined) strikes.delete(oldest);
+    }
+    strikes.set(agentKey, { count, lastBlockAt: at });
+    log({ ...base, decision: "block", reason: result.class === "empty" ? "empty_query" : result.class });
+    return { block: true, reason: teachingMessage(event.toolName, profile, query, result) };
+  });
+}

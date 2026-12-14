@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
+import test from "node:test";
+import searchGuard, { createSearchGuard, DEFAULT_CONFIG, parseConfig } from "../dist/index.js";
+import { appendDecision } from "../dist/log.js";
+
+const SOUP = "agentic robot cockpit ROS 2 MCP dashboard";
+const SENTENCE = "A web dashboard that lets an AI agent and a human drive the same mobile robot";
+
+function load({ agentDir = "/nonexistent-agent-dir", config, clock = { now: 0 }, context } = {}) {
+  const decisions = [];
+  let handler;
+  createSearchGuard({ ...(config ? { config } : {}), log: entry => decisions.push(entry), now: () => clock.now })(
+    { pi: { getAgentDir: () => agentDir }, on: (_event, fn) => { handler = fn; } },
+  );
+  const ctx = context ?? { agent: { kind: "main", name: "main", id: "Main" }, sessionManager: { getSessionId: () => "session-1" } };
+  return { decisions, clock, call: (toolName, input, callCtx = ctx) => handler({ toolName, input }, callCtx) };
+}
+
+test("tools outside the guard are not touched or logged", async () => {
+  const { call, decisions } = load();
+  assert.equal(await call("web_search", { query: SOUP }), undefined);
+  assert.equal(await call("mcp__firecrawl_scrape", { url: "https://example.com" }), undefined);
+  assert.deepEqual(decisions, []);
+});
+
+test("a keyword list is stopped with a rewrite and a sentence runs", async () => {
+  const { call, decisions } = load();
+  const blocked = await call("mcp__exa_web_search_exa", { query: SOUP });
+  assert.equal(blocked.block, true);
+  assert.match(blocked.reason, /keyword list/);
+  assert.equal(await call("mcp__exa_web_search_exa", { query: SENTENCE }), undefined);
+  assert.deepEqual(decisions.map(({ decision, class: name, reason }) => [decision, name, reason]), [
+    ["block", "keyword_list", "keyword_list"],
+    ["allow", "semantic", undefined],
+  ]);
+  assert.equal(decisions[0].query, SOUP);
+  assert.equal(decisions[0].sessionId, "session-1");
+});
+
+test("site: runs on Firecrawl and Tavily and is stopped on Exa", async () => {
+  const { call, decisions } = load();
+  const query = "AI agent controlling a mobile robot from a web dashboard site:reddit.com";
+  assert.equal(await call("mcp__firecrawl_search", { query }), undefined);
+  assert.equal(await call("mcp__tavily_search", { query }), undefined);
+  const exa = await call("mcp__exa_web_search_advanced_exa", { query });
+  assert.equal(exa.block, true);
+  assert.match(exa.reason, /includeDomains/);
+  assert.deepEqual(decisions.map(entry => entry.decision), ["allow", "allow", "block"]);
+  assert.deepEqual(decisions[2].operators, ["site:reddit.com"]);
+});
+
+test("an empty query is always stopped and only argument names are logged", async () => {
+  const { call, decisions, clock } = load();
+  for (let round = 0; round < 4; round++) {
+    clock.now += 10_000;
+    const result = await call("mcp__firecrawl_search", { objective: "private objective text" });
+    assert.equal(result.block, true);
+  }
+  assert.deepEqual(decisions[0].inputKeys, ["objective"]);
+  assert.equal(JSON.stringify(decisions).includes("private objective text"), false);
+});
+
+test("an agent is stopped at most twice in a row; a parallel batch counts once", async () => {
+  const { call, decisions, clock } = load();
+  const tool = "mcp__exa_web_search_exa";
+  // Round one: three parallel calls, all stopped, one strike.
+  for (let i = 0; i < 3; i++) assert.equal((await call(tool, { query: SOUP })).block, true);
+  clock.now += 10_000;
+  // Round two: stopped again, second strike.
+  for (let i = 0; i < 3; i++) assert.equal((await call(tool, { query: SOUP })).block, true);
+  clock.now += 10_000;
+  // Round three: the whole batch runs.
+  for (let i = 0; i < 3; i++) assert.equal(await call(tool, { query: SOUP }), undefined);
+  assert.deepEqual(decisions.slice(6).map(entry => entry.decision), ["allow_after_teach", "allow_after_teach", "allow_after_teach"]);
+  clock.now += 10_000;
+  // The count starts over afterwards.
+  assert.equal((await call(tool, { query: SOUP })).block, true);
+});
+
+test("a good query resets the count, and agents are counted separately", async () => {
+  const { call, clock } = load();
+  const tool = "mcp__firecrawl_search";
+  const other = { agent: { kind: "sub", name: "scout", id: "Scout1" }, sessionManager: { getSessionId: () => "session-1" } };
+  assert.equal((await call(tool, { query: SOUP })).block, true);
+  clock.now += 10_000;
+  assert.equal((await call(tool, { query: SOUP })).block, true);
+  clock.now += 10_000;
+  assert.equal((await call(tool, { query: SOUP }, other)).block, true);
+  assert.equal(await call(tool, { query: SENTENCE }), undefined);
+  clock.now += 10_000;
+  assert.equal((await call(tool, { query: SOUP })).block, true);
+});
+
+test("a host without session or agent details still gets the check", async () => {
+  const throwing = { get agent() { throw new Error("no agent"); }, sessionManager: { getSessionId() { throw new Error("no session"); } } };
+  const { call, decisions } = load({ context: throwing });
+  assert.equal((await call("mcp__exa_web_search_exa", { query: SOUP })).block, true);
+  assert.equal((await call("mcp__exa_web_search_exa", { query: SOUP }, {})).block, true);
+  assert.deepEqual(decisions[0].agent, { kind: "", name: "", id: "" });
+});
+
+test("config: disabled, thresholds, added and removed tools", async () => {
+  assert.deepEqual(parseConfig(undefined), DEFAULT_CONFIG);
+  assert.deepEqual(parseConfig({ ratioThreshold: 5, minWords: 0, enabled: "yes" }), DEFAULT_CONFIG);
+  const custom = parseConfig({ ratioThreshold: 0.2, minWords: 3, tools: { mcp__custom_search: "exa", mcp__tavily_search: false, mcp__bad: "nope" } });
+  assert.equal(custom.ratioThreshold, 0.2);
+  assert.equal(custom.minWords, 3);
+  assert.equal(custom.tools.mcp__custom_search, "exa");
+  assert.equal("mcp__tavily_search" in custom.tools, false);
+  assert.equal("mcp__bad" in custom.tools, false);
+  assert.equal(custom.tools.mcp__firecrawl_search, "web");
+
+  const { call } = load({ config: custom });
+  assert.equal((await call("mcp__custom_search", { query: SOUP })).block, true);
+  assert.equal(await call("mcp__tavily_search", { query: SOUP }), undefined);
+  assert.equal(await load({ config: { ...DEFAULT_CONFIG, enabled: false } }).call("mcp__exa_web_search_exa", { query: SOUP }), undefined);
+  assert.equal(await call("constructor", { query: SOUP }), undefined);
+});
+
+test("search-guard.json and SEARCH_GUARD_DISABLED are read from the agent dir", async t => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "search-guard-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  let handler;
+  // The default export is what OMP loads; a second argument from the host is ignored.
+  searchGuard({ pi: { getAgentDir: () => agentDir }, on: (_event, fn) => { handler = fn; } }, { config: { enabled: false } });
+  const call = query => handler({ toolName: "mcp__exa_web_search_exa", input: { query } }, {});
+  assert.equal((await call(SOUP)).block, true);
+  writeFileSync(path.join(agentDir, "search-guard.json"), JSON.stringify({ enabled: false }));
+  assert.equal(await call(SOUP), undefined);
+  writeFileSync(path.join(agentDir, "search-guard.json"), "{ not json");
+  assert.equal((await call(SOUP)).block, true);
+  process.env.SEARCH_GUARD_DISABLED = "1";
+  t.after(() => { delete process.env.SEARCH_GUARD_DISABLED; });
+  assert.equal(await call(SOUP), undefined);
+});
+
+test("decisions are appended to the log file in order", async t => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "search-guard-log-"));
+  t.after(() => rmSync(agentDir, { recursive: true, force: true }));
+  await Promise.all([1, 2, 3].map(n => appendDecision(agentDir, { n })));
+  const lines = readFileSync(path.join(agentDir, "search-guard", "decisions.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(lines.map(line => line.n), [1, 2, 3]);
+  assert.match(lines[0].ts, /^\d{4}-\d\d-\d\dT/);
+});
