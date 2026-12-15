@@ -273,15 +273,26 @@ function taskResultTexts(file) {
   return texts;
 }
 
-/** Each `<task-result …>…</task-result>` envelope, one per spawn. On 19.6 a
+/** Each `<task-result …>…</task-result>` envelope, one per spawn id. On 19.6 a
  * single async-result message carries every envelope for spawns that finished
  * together, so envelopes are counted, not messages. A text holding an opening
  * tag but no closing one counts as one envelope. */
 function taskResultEnvelopes(file) {
-  return taskResultTexts(file).flatMap((t) => {
-    const all = t.match(/<task-result [\s\S]*?<\/task-result>/g);
-    return all ?? (t.includes("<task-result ") ? [t] : []);
-  });
+  const seen = new Set();
+  return taskResultTexts(file)
+    .flatMap((t) => {
+      const all = t.match(/<task-result [\s\S]*?<\/task-result>/g);
+      return all ?? (t.includes("<task-result ") ? [t] : []);
+    })
+    .filter((envelope) => {
+      // A host that delivers one spawn on both channels yields the same id
+      // twice; count each spawn once.
+      const id = /<task-result id="([^"]+)"/.exec(envelope)?.[1];
+      if (id === undefined) return true;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
 }
 
 /** Any completed task tool result, regardless of the subagent instance name. */

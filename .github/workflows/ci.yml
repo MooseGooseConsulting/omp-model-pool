@@ -17,8 +17,6 @@ permissions:
 jobs:
   build-test:
     runs-on: ${{ matrix.os }}
-    outputs:
-      omp-tag: ${{ steps.omp.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -80,10 +78,10 @@ jobs:
       - name: Open or update an issue when the daily run fails
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build-test.outputs.omp-tag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="CI fails on the latest OMP"
+          TAG=$(gh release view --repo can1357/oh-my-pi --json tagName --jq .tagName || true)
           body="The daily CI run failed against OMP ${TAG:-(not fetched)}: $RUN_URL. Machines with update.auto may already run this OMP, and no release ships until CI passes."
           number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then

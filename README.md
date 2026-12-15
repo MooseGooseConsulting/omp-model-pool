@@ -90,7 +90,8 @@ GitHub Actions to create and approve pull requests".
 The release commit itself does not run CI: the workflow's token does not
 start workflows. It changes only versions and changelogs, and it is merged
 only onto the commit CI just passed, while that commit is still the tip of
-`main`.
+`main`. A release that was held back, for example by a person's review thread,
+is retried after the next passing CI run, including the daily one.
 
 To roll back, revert the change in a commit typed `fix:`. OMP only moves a
 plugin to a higher version, so a rollback ships as a new patch release, not by
