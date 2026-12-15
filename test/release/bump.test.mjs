@@ -185,3 +185,26 @@ test("script: a version raised by hand after the bot's bump is kept", () => {
   assert.equal(version(dir, "a"), "1.0.0");
   assert.match(readFileSync(path.join(dir, "packages", "a", "CHANGELOG.md"), "utf8"), /^# Changelog\n\n## 1\.0\.0 \(2026-12-16\)\n\n\* feat\(a\)!: stable \(#7\)\n\n## 0\.3\.0/);
 });
+
+test("script: a hand-set version stays across several runs, and a retitle still follows the title", () => {
+  const { dir, run } = repo();
+  writeFileSync(path.join(dir, "packages", "a", "src", "index.ts"), "export const x = 1;\n");
+  run("commit", "-qam", "change a");
+  bump(dir, "feat(a): add x");
+  run("commit", "-qam", "bump 1");
+  writeFileSync(path.join(dir, "packages", "a", "package.json"), `{\n  "name": "omp-a",\n  "version": "1.0.0"\n}\n`);
+  run("commit", "-qam", "stable");
+  for (let i = 0; i < 3; i++) {
+    bump(dir, "feat(a)!: stable");
+    run("add", "-A");
+    run("commit", "-qm", `bump ${i + 2}`, "--allow-empty");
+    assert.equal(version(dir, "a"), "1.0.0", `run ${i + 1}`);
+  }
+  const other = repo();
+  writeFileSync(path.join(other.dir, "packages", "a", "src", "index.ts"), "export const x = 1;\n");
+  other.run("commit", "-qam", "change a");
+  bump(other.dir, "feat(a): add x");
+  other.run("commit", "-qam", "bump");
+  bump(other.dir, "fix(a): add x");
+  assert.equal(version(other.dir, "a"), "0.3.1");
+});

@@ -54,14 +54,15 @@ jobs:
           TITLE: ${{ github.event.pull_request.title }}
           BASE_REPO: ${{ github.repository }}
         run: |
-          git fetch --no-tags "https://github.com/$BASE_REPO.git" main:refs/remotes/origin/main
-          if ! git show origin/main:scripts/release/bump.mjs > "$RUNNER_TEMP/bump.mjs" 2> /dev/null; then
+          # For a fork, origin is the fork; this repository's main goes to upstream.
+          git fetch --no-tags "https://github.com/$BASE_REPO.git" +main:refs/remotes/upstream/main
+          if ! git show upstream/main:scripts/release/bump.mjs > "$RUNNER_TEMP/bump.mjs" 2> /dev/null; then
             # Only the pull request that adds the script meets this.
             echo "main has no scripts/release/bump.mjs yet; nothing to check." >> "$GITHUB_STEP_SUMMARY"
             echo "skip=true" >> "$GITHUB_ENV"
             exit 0
           fi
-          node "$RUNNER_TEMP/bump.mjs" --base origin/main --title "$TITLE" --pr "$PR" | tee -a "$GITHUB_STEP_SUMMARY"
+          node "$RUNNER_TEMP/bump.mjs" --base upstream/main --title "$TITLE" --pr "$PR" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Commit the bump to the pull request
         if: env.skip != 'true'
         env:
@@ -82,14 +83,16 @@ jobs:
             exit 0
           fi
           if [ "$SAME_REPO" != "true" ]; then
-            echo "This pull request comes from a fork, so the workflow cannot push its bump. Run \`node scripts/release/bump.mjs --base origin/main --title \"<title>\" --pr $PR\` and push the result." >> "$GITHUB_STEP_SUMMARY"
+            echo "This pull request comes from a fork, so the workflow cannot push its bump. Run \`git fetch upstream main && node scripts/release/bump.mjs --base upstream/main --title \"<title>\" --pr $PR\` and push the result." >> "$GITHUB_STEP_SUMMARY"
             git diff --cached --stat
             exit 1
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "chore(release): versions for #$PR"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/$REPO.git" "HEAD:refs/heads/$HEAD_REF"
+          # gh's credential helper reads GH_TOKEN, so the token is not in argv.
+          gh auth setup-git
+          git push "https://github.com/$REPO.git" "HEAD:refs/heads/$HEAD_REF"
           # A push with this workflow's token starts no workflow, so start CI on
           # the bumped commit; its checks then show on the pull request's head.
           gh workflow run ci.yml --repo "$REPO" --ref "$HEAD_REF"

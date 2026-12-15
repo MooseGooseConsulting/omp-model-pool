@@ -89,7 +89,9 @@ One pull request is one release. There is no separate release pull request.
    A title that is not a conventional commit fails the check. A new package
    keeps the version it is added with, and a version raised by hand (for
    example to 1.0.0) is kept, even after the workflow has bumped the pull
-   request.
+   request. A hand-set version that a title could also produce (the next
+   minor or patch, or the next major from 1.0 on) is taken as the workflow's
+   and follows the title.
 3. **Wait for the Version bump check and CI, then merge.** The merge is the
    release: machines with `marketplace.autoUpdate auto` install a plugin when
    its version on `main` goes up. A pull request merged before the bump
@@ -107,7 +109,7 @@ works the bump out again. The bump uses `main`'s copy of `scripts/release/bump.m
 request's, and commits only `package.json`, `CHANGELOG.md` and
 `package-lock.json`. A pull request from a fork cannot be pushed to, so its
 check fails until the bump is committed by hand:
-`node scripts/release/bump.mjs --base origin/main --title "<title>" --pr <number>`. 
+`git fetch upstream main && node scripts/release/bump.mjs --base upstream/main --title "<title>" --pr <number>`. 
 
 To roll back, revert the change in a pull request titled `fix: …`. OMP only
 moves a plugin to a higher version, so a rollback ships as a new patch release,

@@ -164,9 +164,13 @@ function main() {
 
     const baseVersion = JSON.parse(mainPkg).version;
     const headVersion = JSON.parse(headPkg).version;
-    // A version raised by hand is one above main's that is not the version our
-    // own section for this pull request records; it is kept, with our line.
-    const byHand = compareVersions(headVersion, baseVersion) > 0 && headVersion !== removed?.version;
+    // A version raised by hand is kept, with our line under it: one above
+    // main's that this script did not write (no section of ours yet), or that
+    // no title could have produced from main's version.
+    const computable = [nextVersion(baseVersion, "minor"), nextVersion(baseVersion, "patch")];
+    if (Number(baseVersion.split(".")[0]) > 0) computable.push(nextVersion(baseVersion, "major"));
+    const byHand = compareVersions(headVersion, baseVersion) > 0
+      && (removed === null || !computable.includes(headVersion));
     const touched = changed.some((f) => f.startsWith(`${dir}/`) && f !== changelogPath && f !== pkgPath)
       || !samePackageExceptVersion(forkPkg, headPkg);
     const kind = touched ? bumpKind(parsed, baseVersion) : null;
