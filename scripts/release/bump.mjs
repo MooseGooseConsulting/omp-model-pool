@@ -20,7 +20,7 @@
 // Usage: node scripts/release/bump.mjs --base <git ref> --title <pr title> [--pr <number>] [--date YYYY-MM-DD]
 // Exits 2 when the title is not a conventional commit header.
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -190,4 +190,6 @@ function main() {
   console.log(results.join("\n"));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+// Compared by real path: run from a symlinked directory, argv[1] and
+// import.meta.url name the same file differently, and main() must still run.
+if (process.argv[1] && realpathSync(path.resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))) main();

@@ -80,6 +80,13 @@ jobs:
           fi
           if git diff --cached --quiet; then
             echo "Versions already match the title." >> "$GITHUB_STEP_SUMMARY"
+            # If an earlier run pushed the bump but could not start CI on it, start it now.
+            head=$(git rev-parse HEAD)
+            if [ "$SAME_REPO" = "true" ] && git log -1 --format=%s | grep -q '^chore(release): versions for #' \
+               && [ "$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$head" --jq .total_count)" = "0" ]; then
+              gh workflow run ci.yml --repo "$REPO" --ref "$HEAD_REF"
+              echo "Started CI on the bump commit ${head:0:7}." >> "$GITHUB_STEP_SUMMARY"
+            fi
             exit 0
           fi
           if [ "$SAME_REPO" != "true" ]; then
