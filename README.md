@@ -93,6 +93,13 @@ only onto the commit CI just passed, while that commit is still the tip of
 `main`. A release that was held back, for example by a person's review thread,
 is retried after the next passing CI run, including the daily one.
 
+release-please tags a merged release by reading the release pull request's
+description, so a review bot must not replace it (in Kody, ignore the title
+keyword `chore: release main`). The workflow refuses to merge a release pull
+request whose description is no longer release-please's, and while a merged
+release is untagged it fails and releases nothing else; otherwise
+release-please would propose the same changes again as a new version.
+
 To roll back, revert the change in a commit typed `fix:`. OMP only moves a
 plugin to a higher version, so a rollback ships as a new patch release, not by
 deleting a tag.

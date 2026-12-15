@@ -60,14 +60,36 @@ jobs:
             echo "tested=$tip" >> "$GITHUB_OUTPUT"
           fi
 
+      # Tag a release merged by an earlier run first. While a merged release
+      # is untagged, release-please treats its changes as unreleased and would
+      # propose them again as a new version, so nothing else may run.
+      - name: Tag a release merged earlier
+        if: steps.gate.outputs.go == 'true'
+        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-pull-request: true
+
+      - name: Stop while an earlier release is untagged
+        if: steps.gate.outputs.go == 'true'
+        run: |
+          untagged=$(gh pr list --repo "$REPO" --state merged --label "autorelease: pending" --limit 1000 --json number --jq '[.[].number] | map("#\(.)") | join(" ")')
+          if [ -n "$untagged" ]; then
+            echo "Release pull request $untagged is merged but untagged. release-please could not read its description (a review bot may have replaced it). Restore the description, then rerun this workflow. Nothing else is released until then." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
       - name: Open or update the release pull request
         if: steps.gate.outputs.go == 'true'
         uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-release: true
 
       - name: Merge the pending release pull request
+        id: merge
         if: steps.gate.outputs.go == 'true'
         env:
           TESTED: ${{ steps.gate.outputs.tested }}
@@ -89,7 +111,25 @@ jobs:
         run: |
           owner="${REPO%/*}"
           name="${REPO#*/}"
+          refused=0
           for pr in $(gh pr list --repo "$REPO" --label "autorelease: pending" --state open --json number --jq '.[].number'); do
+            # release-please tags a release by reading this description: its
+            # header, one <details><summary>component: version</summary> block per
+            # package, and its footer. A review bot that rewrites it leaves the
+            # release untagged, so do not merge.
+            if ! body=$(gh pr view "$pr" --repo "$REPO" --json body --jq .body); then
+              echo "Could not read the description of #$pr; not merged." >> "$GITHUB_STEP_SUMMARY"
+              refused=1
+              continue
+            fi
+            if [[ "$body" != *":robot: I have created a release"* ]] ||
+               [[ "$body" != *"This PR was generated with [Release Please]"* ]] ||
+               ! grep -qE '^<details><summary>omp-[a-z-]+: [0-9]+\.[0-9]+\.[0-9]+</summary>' <<< "$body" ||
+               [[ "$body" == *"kody-pr-summary"* ]]; then
+              echo "Release pull request #$pr no longer has release-please's description (a review bot may have replaced it); not merged. Restore it and rerun." >> "$GITHUB_STEP_SUMMARY"
+              refused=1
+              continue
+            fi
             head=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)
             base=$(gh api "repos/$REPO/commits/$head" --jq '.parents[0].sha')
             if [ "$base" != "$TESTED" ]; then
@@ -113,10 +153,29 @@ jobs:
             gh pr merge "$pr" --repo "$REPO" --squash --match-head-commit "$head" || { sleep 20; gh pr merge "$pr" --repo "$REPO" --squash --match-head-commit "$head"; }
             echo "Merged release pull request #$pr." >> "$GITHUB_STEP_SUMMARY"
           done
+          echo "refused=$refused" >> "$GITHUB_OUTPUT"
 
+      # Tags only: a follow-up release pull request waits for the next run, so a
+      # failed tag can never be followed by a duplicate release.
       - name: Tag and publish the merged release
         if: steps.gate.outputs.go == 'true'
         uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-pull-request: true
+
+      - name: Check the merged release was tagged
+        if: steps.gate.outputs.go == 'true'
+        env:
+          REFUSED: ${{ steps.merge.outputs.refused }}
+        run: |
+          if [ "$REFUSED" = "1" ]; then
+            echo "A release pull request was refused; see above." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          untagged=$(gh pr list --repo "$REPO" --state merged --label "autorelease: pending" --limit 1000 --json number --jq '[.[].number] | map("#\(.)") | join(" ")')
+          if [ -n "$untagged" ]; then
+            echo "Release pull request $untagged is merged but untagged. release-please could not read its description (a review bot may have replaced it). Restore the description, then rerun this workflow. Nothing else is released until then." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
