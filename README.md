@@ -72,37 +72,39 @@ supports it, and the guard now handles operators per tool.
 
 ### Versions and releases
 
-Releases are automatic. When CI passes on the tip of `main`, the Release
-workflow lets [release-please](https://github.com/googleapis/release-please)
-work out each changed package's version from the commit messages, merges its
-release pull request (new `package.json` version and `CHANGELOG.md`) and tags
-the package, for example `omp-skill-hints-v0.2.1`. A `feat` commit makes a minor
-release while the version is below 1.0, a `fix` a patch release; `docs`, `chore`,
-`test`, `ci` and `refactor` commits release nothing. Nothing is published to npm:
-machines install from `main`, so the merged version bump is the release.
+One pull request is one release. There is no separate release pull request.
 
-Review bots comment on the release pull request's changelog. The org ruleset
-requires every review thread to be resolved, so the workflow resolves bot
-threads and lists them in the run summary; a thread from a person stops the
-release until it is resolved. The workflow needs the repository setting "Allow
-GitHub Actions to create and approve pull requests".
+1. **Title the pull request as a conventional commit**, for example
+   `feat(skill-hints): …` or `fix(model-pool): …`. The squash merge uses the
+   title as the commit message, and the title decides the release:
+   `feat` is a minor release, `fix` and `perf` a patch release, and a breaking
+   change (`feat!:`) a minor release while the version is below 1.0. `docs`,
+   `chore`, `ci`, `test` and `refactor` release nothing.
+2. **The Version bump workflow adds the bump to the pull request.** It commits
+   the new `package.json` version, the `package-lock.json` entry and a
+   `CHANGELOG.md` line for each package the pull request changes, computed
+   from the versions on `main`. It runs again on every push and title edit,
+   so the bump always matches the title; a title that is not a conventional
+   commit fails the check. A new package keeps the version it is added with.
+3. **Merge the pull request.** That is the release: machines with
+   `marketplace.autoUpdate auto` install a plugin when its version on `main`
+   goes up.
+4. **After CI passes on `main`, the Release workflow tags each new version**
+   and publishes a GitHub release with its changelog section, for example
+   `omp-skill-hints-v0.4.0`. Nothing is published to npm.
 
-The release commit itself does not run CI: the workflow's token does not
-start workflows. It changes only versions and changelogs, and it is merged
-only onto the commit CI just passed, while that commit is still the tip of
-`main`. A release that was held back, for example by a person's review thread,
-is retried after the next passing CI run, including the daily one.
+The bump commit comes from the workflow's token, which does not start CI, so
+the pull request's checks show the commit before it; the bump changes only
+versions and changelogs. Two open pull requests that change the same package
+both bump from the same version: after the first merges, rebase the second
+onto `main`, take `main`'s side of the version lines, and push; the workflow
+works the bump out again. A pull request from a fork is not bumped
+automatically; bump it with
+`node scripts/release/bump.mjs --base origin/main --title "<title>" --pr <number>`.
 
-release-please tags a merged release by reading the release pull request's
-description, so a review bot must not replace it (in Kody, ignore the title
-keyword `chore: release main`). The workflow refuses to merge a release pull
-request whose description is no longer release-please's, and while a merged
-release is untagged it fails and releases nothing else; otherwise
-release-please would propose the same changes again as a new version.
-
-To roll back, revert the change in a commit typed `fix:`. OMP only moves a
-plugin to a higher version, so a rollback ships as a new patch release, not by
-deleting a tag.
+To roll back, revert the change in a pull request titled `fix: …`. OMP only
+moves a plugin to a higher version, so a rollback ships as a new patch release,
+not by deleting a tag.
 
 ### Upgrading from a checkout that had `mistral-live`
 

@@ -1,0 +1,85 @@
+name: Release
+
+# Tags and publishes each package whose version on main has no tag yet, once CI
+# has passed on that commit. The version bump itself arrives with the pull
+# request (see version-bump.yml); machines with marketplace.autoUpdate auto
+# install a plugin when its version on main goes up. Tags and GitHub releases
+# are the record; nothing is published to npm.
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule'))
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Release only the tip of main, and only once CI passed on it
+        id: gate
+        env:
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          tip=$(gh api "repos/$REPO/commits/main" --jq .sha)
+          latest=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$tip&status=completed&per_page=100" --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch" or .event == "schedule")] | sort_by(.created_at) | last | .conclusion // "none"')
+          if [ -n "$RUN_SHA" ] && [ "$RUN_SHA" != "$tip" ]; then
+            echo "CI passed on $RUN_SHA, but main is now at $tip; its own CI run decides." >> "$GITHUB_STEP_SUMMARY"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          elif [ "$latest" != "success" ]; then
+            echo "The latest CI run for main at $tip is '$latest'; nothing released." >> "$GITHUB_STEP_SUMMARY"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+            echo "tip=$tip" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout the tested commit
+        if: steps.gate.outputs.go == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.gate.outputs.tip }}
+          persist-credentials: false
+
+      - name: Tag and publish each new version
+        if: steps.gate.outputs.go == 'true'
+        env:
+          TIP: ${{ steps.gate.outputs.tip }}
+        run: |
+          for pkg in packages/*/package.json; do
+            dir=$(dirname "$pkg")
+            name=$(jq -r .name "$pkg")
+            version=$(jq -r .version "$pkg")
+            tag="$name-v$version"
+            if gh api "repos/$REPO/git/ref/tags/$tag" > /dev/null 2>&1; then
+              continue
+            fi
+            node --input-type=module -e "
+              import { readFileSync, existsSync } from 'node:fs';
+              import { changelogSection } from './scripts/release/bump.mjs';
+              const file = process.argv[1] + '/CHANGELOG.md';
+              const notes = existsSync(file) ? changelogSection(readFileSync(file, 'utf8'), process.argv[2]) : '';
+              process.stdout.write(notes || 'First release.');
+            " "$dir" "$version" > notes.md
+            gh release create "$tag" --repo "$REPO" --target "$TIP" --title "$name: v$version" --notes-file notes.md
+            echo "- Released $tag" >> "$GITHUB_STEP_SUMMARY"
+          done

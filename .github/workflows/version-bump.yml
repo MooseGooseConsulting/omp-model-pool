@@ -1,0 +1,61 @@
+name: Version bump
+
+# Puts a pull request's version bump into the pull request itself, so merging
+# it is the release. The bump comes from the pull request title, which becomes
+# the squash commit message: feat minor, fix and perf patch (a breaking change
+# is minor below 1.0); docs, chore, ci, test and refactor release nothing.
+# See "Versions and releases" in README.md.
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: version-bump-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  bump:
+    # A fork's token cannot push to its branch; bump those by hand.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the pull request branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          fetch-depth: 0
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Work out the versions from the title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          git fetch --no-tags origin main
+          node scripts/release/bump.mjs --base origin/main --title "$TITLE" --pr "$PR" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Commit the bump to the pull request
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          git add -A packages package-lock.json
+          if git diff --cached --quiet; then
+            echo "Versions already match the title." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(release): versions for #$PR"
+          git push origin "HEAD:refs/heads/$HEAD_REF"
