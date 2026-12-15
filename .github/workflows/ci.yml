@@ -5,6 +5,11 @@ on:
   push:
     branches:
       - main
+  # Daily, so an OMP release that breaks these plugins is caught even when
+  # nothing is pushed here. The fleet installs new OMP releases by itself.
+  schedule:
+    - cron: "17 11 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -36,19 +41,23 @@ jobs:
         run: npm run typecheck
       - name: Test
         run: npm test
-      - name: Fetch pinned OMP binary for E2E
+      - name: Fetch the latest OMP release for E2E
+        id: omp
         if: matrix.os == 'ubuntu-latest' && matrix.node-version == 24
         env:
-          # renovate: datasource=github-release-attachments depName=can1357/oh-my-pi
-          OMP_VERSION: v19.4.9
-          OMP_SHA256: c75620e4733fb5d49cb2d0690c50758c2594bce64e6c30604b7adc3e9cb5c156
+          GH_TOKEN: ${{ github.token }}
+        # Machines run the newest OMP (update.auto), so E2E runs against it too
+        # rather than a pin that falls behind. The binary is checked against the
+        # SHA256SUMS.txt published with the same release.
         run: |
-          curl --fail --location --silent --show-error --retry 3 \
-            --output "$RUNNER_TEMP/omp-linux-x64" \
-            "https://github.com/can1357/oh-my-pi/releases/download/${OMP_VERSION}/omp-linux-x64"
-          echo "${OMP_SHA256}  $RUNNER_TEMP/omp-linux-x64" > "$RUNNER_TEMP/omp-linux-x64.sha256"
-          cd "$RUNNER_TEMP" && sha256sum --check --strict "omp-linux-x64.sha256"
-          chmod +x "$RUNNER_TEMP/omp-linux-x64"
+          tag=$(gh release view --repo can1357/oh-my-pi --json tagName --jq .tagName)
+          cd "$RUNNER_TEMP"
+          gh release download "$tag" --repo can1357/oh-my-pi --pattern omp-linux-x64 --pattern SHA256SUMS.txt --clobber
+          grep -E '^[0-9a-f]{64}  omp-linux-x64$' SHA256SUMS.txt > omp-linux-x64.sha256
+          sha256sum --check --strict omp-linux-x64.sha256
+          chmod +x omp-linux-x64
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "E2E ran against OMP $tag" >> "$GITHUB_STEP_SUMMARY"
       - name: E2E against real OMP (loopback fixture)
         if: matrix.os == 'ubuntu-latest' && matrix.node-version == 24
         run: |
@@ -56,3 +65,27 @@ jobs:
           npm run test:e2e
         env:
           OMP_BIN: ${{ runner.temp }}/omp-linux-x64
+
+  # Only this job can write issues; the test jobs, which run repository code and
+  # the downloaded OMP, keep a read-only token.
+  report-daily-failure:
+    needs: build-test
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update an issue when the daily run fails
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="CI fails on the latest OMP"
+          TAG=$(gh release view --repo can1357/oh-my-pi --json tagName --jq .tagName || true)
+          body="The daily CI run failed against OMP ${TAG:-(not fetched)}: $RUN_URL. Machines with update.auto may already run this OMP, and no release ships until CI passes."
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi

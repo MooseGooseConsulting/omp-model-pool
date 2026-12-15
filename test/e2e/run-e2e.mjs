@@ -254,14 +254,45 @@ function assistantTurns(file) {
     .map((e) => ({ identity: identityOf(e.message), content: messageText(e.message.content).trim() }));
 }
 
-/** Tool-result message contents, in order. The transcript role is camelCase
- * `toolResult` (the wire format uses `"tool"`); accept both spellings so a
- * newer host that relaxes the casing still parses. */
-function toolResultTexts(file) {
-  return transcriptEntries(file)
-    .filter((e) => e.type === "message" && e.message !== null && typeof e.message === "object")
-    .filter((e) => e.message.role === "toolResult" || e.message.role === "tool")
-    .map((e) => messageText(e.message.content));
+/** Where a `task` spawn's outcome can land, in transcript order. Up to OMP
+ * 19.4 the `<task-result>` envelope (or the failure reason) was the task tool
+ * result itself. From 19.6 the tool result only says the agent was spawned,
+ * and the outcome arrives later as a `custom_message` with customType
+ * `async-result`. Both shapes are read so the suite runs on either host. The
+ * transcript role is camelCase `toolResult` (the wire format uses `"tool"`);
+ * accept both spellings. */
+function taskResultTexts(file) {
+  const texts = [];
+  for (const e of transcriptEntries(file)) {
+    if (e.type === "message" && e.message !== null && typeof e.message === "object") {
+      if (e.message.role === "toolResult" || e.message.role === "tool") texts.push(messageText(e.message.content));
+    } else if (e.type === "custom_message" && e.customType === "async-result") {
+      texts.push(messageText(e.content));
+    }
+  }
+  return texts;
+}
+
+/** Each `<task-result …>…</task-result>` envelope, one per spawn id. On 19.6 a
+ * single async-result message carries every envelope for spawns that finished
+ * together, so envelopes are counted, not messages. A text holding an opening
+ * tag but no closing one counts as one envelope. */
+function taskResultEnvelopes(file) {
+  const seen = new Set();
+  return taskResultTexts(file)
+    .flatMap((t) => {
+      const all = t.match(/<task-result [\s\S]*?<\/task-result>/g);
+      return all ?? (t.includes("<task-result ") ? [t] : []);
+    })
+    .filter((envelope) => {
+      // A host that delivers one spawn on both channels yields the same id
+      // twice; count each spawn once.
+      const id = /<task-result id="([^"]+)"/.exec(envelope)?.[1];
+      if (id === undefined) return true;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
 }
 
 /** Any completed task tool result, regardless of the subagent instance name. */
@@ -561,7 +592,7 @@ async function caseFailoverChain() {
 
       // A model identity alone could be an error entry: require the task to have
       // actually completed with the expected output, like the rotation case does.
-      const done = toolResultTexts(parents[0]).filter(
+      const done = taskResultEnvelopes(parents[0]).filter(
         (t) => TASK_RESULT_DONE.test(t) && TASK_OUTPUT_OK.test(t),
       );
       expect(done.length === 1, "case 2d: the delegated task completed", `${done.length} completed task-result envelope(s)`);
@@ -674,7 +705,7 @@ async function runBoundedScenario({ label, maxFallbacks, forced, childIdentity, 
     }
     assertWindow(attempts, step);
 
-    const done = toolResultTexts(parents[0]).filter((t) => TASK_RESULT_DONE.test(t) && TASK_OUTPUT_OK.test(t));
+    const done = taskResultEnvelopes(parents[0]).filter((t) => TASK_RESULT_DONE.test(t) && TASK_OUTPUT_OK.test(t));
     expect(
       done.length === (expectCompleted ? 1 : 0),
       `${step}: ${expectCompleted ? "one completed task-result envelope" : "no completed task result without a fallback"}`,
@@ -857,7 +888,7 @@ async function caseDelegation() {
         // pool and is deliberately not asserted. The child identity assertion
         // above is the pool's claim under test.
 
-        const doneResults = toolResultTexts(parentFile).filter((t) => TASK_RESULT_DONE.test(t) && TASK_OUTPUT_OK.test(t));
+        const doneResults = taskResultEnvelopes(parentFile).filter((t) => TASK_RESULT_DONE.test(t) && TASK_OUTPUT_OK.test(t));
         expect(doneResults.length === 1, `${label}: successful task tool result`, `${doneResults.length} completed task-result envelope(s)`);
         const lastAssistant = assistantTurns(parentFile).slice(-1)[0];
         expect(
@@ -937,7 +968,7 @@ async function caseDelegation() {
         // v19.2.1), so its effort value is not pool evidence and is left
         // unasserted; the child identities above carry the wraparound proof.
 
-        const doneResults = toolResultTexts(parentFile).filter((t) => TASK_RESULT_DONE.test(t) && TASK_OUTPUT_OK.test(t));
+        const doneResults = taskResultEnvelopes(parentFile).filter((t) => TASK_RESULT_DONE.test(t) && TASK_OUTPUT_OK.test(t));
         expect(doneResults.length === 3, `${label}: three successful task tool results`, `${doneResults.length} completed task-result envelope(s)`);
         const lastAssistant = assistantTurns(parentFile).slice(-1)[0];
         expect(lastAssistant?.content === "OK", `${label}: parent terminal OK`, `last assistant content: ${JSON.stringify(lastAssistant?.content ?? null)}`);
@@ -981,7 +1012,7 @@ async function caseFailOpenAndStrict() {
       );
       const parentFile = fresh.find((f) => readTranscript(f).header?.parentSession === undefined);
       if (parentFile === undefined) throw new StepFailure("case 2b fail-open: parent transcript present", "no new parent transcript");
-      const doneResults = toolResultTexts(parentFile).filter((t) => TASK_RESULT_DONE.test(t) && TASK_OUTPUT_OK.test(t));
+      const doneResults = taskResultEnvelopes(parentFile).filter((t) => TASK_RESULT_DONE.test(t) && TASK_OUTPUT_OK.test(t));
       expect(doneResults.length === 1, "case 2b fail-open: successful task tool result", `${doneResults.length} completed task-result envelope(s)`);
 
       expect(
@@ -1023,9 +1054,9 @@ async function caseFailOpenAndStrict() {
       if (parents.length !== 1) {
         throw new StepFailure("case 2c strict: parent transcript present", `${parents.length} parent transcript(s)`);
       }
-      const completed = toolResultTexts(parents[0]).filter((t) => t.includes("status=\"completed\""));
+      const completed = taskResultEnvelopes(parents[0]).filter((t) => t.includes("status=\"completed\""));
       expect(completed.length === 0, "case 2c strict: no successful task result", `${completed.length} completed task-result envelope(s)`);
-      const blocked = toolResultTexts(parents[0]).filter((t) => t.includes(STRICT_BLOCK_REASON));
+      const blocked = taskResultTexts(parents[0]).filter((t) => t.includes(STRICT_BLOCK_REASON));
       expect(blocked.length > 0, "case 2c strict: block reason surfaced to the parent", `${blocked.length} tool result(s) carried the reason`);
 
       const counters = readStateCounters(isolated.stateFile);

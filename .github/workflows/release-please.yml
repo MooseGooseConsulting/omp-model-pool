@@ -1,25 +1,121 @@
 name: Release
 
-# Opens (and keeps up to date) one release pull request that bumps each
-# changed package's version and changelog from the commits on main. Merging
-# that pull request tags the packages, for example omp-skill-hints-v0.2.0.
-# Nothing is published to npm: OMP reads the version from each package.json
-# through .omp-plugin/marketplace.json.
+# Releases main automatically once CI has passed on it. release-please keeps
+# one release pull request with each changed package's version bump and
+# CHANGELOG.md, worked out from the commit messages (feat and fix release;
+# docs and chore do not). This workflow merges that pull request and tags the
+# packages, for example omp-skill-hints-v0.2.1. Nothing is published to npm:
+# an OMP machine with marketplace.autoUpdate auto installs a plugin when the
+# package.json version on main goes up, so the merge is what ships it.
 
 on:
-  push:
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: write
   pull-requests: write
+  actions: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  release-please:
+  release:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule'))
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
     steps:
+      - name: Release only the tip of main, and only once CI passed on it
+        id: gate
+        env:
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        # release-please reads main as it is now, not the commit CI checked. If
+        # main moved on, the CI run for the new tip makes the decision. The most
+        # recent completed CI run on the tip decides, so a later failure (for
+        # example the daily run against a new OMP) outweighs an older pass.
+        run: |
+          tip=$(gh api "repos/$REPO/commits/main" --jq .sha)
+          latest=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$tip&status=completed&per_page=100" --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch" or .event == "schedule")] | sort_by(.created_at) | last | .conclusion // "none"')
+          if [ -n "$RUN_SHA" ] && [ "$RUN_SHA" != "$tip" ]; then
+            echo "CI passed on $RUN_SHA, but main is now at $tip; its own CI run decides." >> "$GITHUB_STEP_SUMMARY"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          elif [ "$latest" != "success" ]; then
+            echo "The latest CI run for main at $tip is '$latest'; nothing released." >> "$GITHUB_STEP_SUMMARY"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+            echo "tested=$tip" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Open or update the release pull request
+        if: steps.gate.outputs.go == 'true'
+        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      - name: Merge the pending release pull request
+        if: steps.gate.outputs.go == 'true'
+        env:
+          TESTED: ${{ steps.gate.outputs.tested }}
+          THREADS_QUERY: >-
+            query($owner: String!, $name: String!, $pr: Int!) {
+            repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
+            reviewThreads(first: 100) { nodes { id isResolved
+            comments(first: 100) { nodes { author { __typename login } body } } } } } } }
+          RESOLVE_MUTATION: >-
+            mutation($thread: ID!) { resolveReviewThread(input: {threadId: $thread}) { thread { isResolved } } }
+        # Picks up any pending release pull request, including one an earlier
+        # run failed to merge. It merges only a release pull request built on the
+        # commit CI tested, and only while that commit is still the tip of main;
+        # --match-head-commit refuses a pull request that changed meanwhile.
+        # The org ruleset requires every review thread to be resolved; review
+        # bots comment on the generated changelog, so threads written only by
+        # bots are resolved and listed in the run summary. A thread with any
+        # comment from a person stops the merge.
+        run: |
+          owner="${REPO%/*}"
+          name="${REPO#*/}"
+          for pr in $(gh pr list --repo "$REPO" --label "autorelease: pending" --state open --json number --jq '.[].number'); do
+            head=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)
+            base=$(gh api "repos/$REPO/commits/$head" --jq '.parents[0].sha')
+            if [ "$base" != "$TESTED" ]; then
+              echo "Release pull request #$pr is built on $base, not the tested $TESTED; not merged." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            gh api graphql -F owner="$owner" -F name="$name" -F pr="$pr" -f query="$THREADS_QUERY" --jq '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not)
+                | [.id, ([.comments.nodes[].author.__typename] | if all(. == "Bot") then "Bot" else "Person" end), .comments.nodes[0].author.login, (.comments.nodes[0].body | split("\n")[0] | .[0:200])] | @tsv' > threads.tsv
+            if awk -F '\t' '$2 != "Bot"' threads.tsv | grep -q .; then
+              echo "Release pull request #$pr has an unresolved thread with a comment from a person; not merged." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            while IFS=$'\t' read -r thread _ login first; do
+              echo "- #$pr: resolved $login thread: $first" >> "$GITHUB_STEP_SUMMARY"
+              gh api graphql -F thread="$thread" -f query="$RESOLVE_MUTATION" > /dev/null
+            done < threads.tsv
+            if [ "$(gh api "repos/$REPO/commits/main" --jq .sha)" != "$TESTED" ]; then
+              echo "main moved past the tested $TESTED; #$pr waits for the next CI run." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            gh pr merge "$pr" --repo "$REPO" --squash --match-head-commit "$head" || { sleep 20; gh pr merge "$pr" --repo "$REPO" --squash --match-head-commit "$head"; }
+            echo "Merged release pull request #$pr." >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Tag and publish the merged release
+        if: steps.gate.outputs.go == 'true'
         uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
         with:
           config-file: release-please-config.json
