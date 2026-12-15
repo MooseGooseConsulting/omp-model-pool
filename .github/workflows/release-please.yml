@@ -117,7 +117,11 @@ jobs:
             # header, one <details><summary>component: version</summary> block per
             # package, and its footer. A review bot that rewrites it leaves the
             # release untagged, so do not merge.
-            body=$(gh pr view "$pr" --repo "$REPO" --json body --jq .body)
+            if ! body=$(gh pr view "$pr" --repo "$REPO" --json body --jq .body); then
+              echo "Could not read the description of #$pr; not merged." >> "$GITHUB_STEP_SUMMARY"
+              refused=1
+              continue
+            fi
             if [[ "$body" != *":robot: I have created a release"* ]] ||
                [[ "$body" != *"This PR was generated with [Release Please]"* ]] ||
                ! grep -qE '^<details><summary>omp-[a-z-]+: [0-9]+\.[0-9]+\.[0-9]+</summary>' <<< "$body" ||
