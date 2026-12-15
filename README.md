@@ -72,37 +72,48 @@ supports it, and the guard now handles operators per tool.
 
 ### Versions and releases
 
-Releases are automatic. When CI passes on the tip of `main`, the Release
-workflow lets [release-please](https://github.com/googleapis/release-please)
-work out each changed package's version from the commit messages, merges its
-release pull request (new `package.json` version and `CHANGELOG.md`) and tags
-the package, for example `omp-skill-hints-v0.2.1`. A `feat` commit makes a minor
-release while the version is below 1.0, a `fix` a patch release; `docs`, `chore`,
-`test`, `ci` and `refactor` commits release nothing. Nothing is published to npm:
-machines install from `main`, so the merged version bump is the release.
+One pull request is one release. There is no separate release pull request.
 
-Review bots comment on the release pull request's changelog. The org ruleset
-requires every review thread to be resolved, so the workflow resolves bot
-threads and lists them in the run summary; a thread from a person stops the
-release until it is resolved. The workflow needs the repository setting "Allow
-GitHub Actions to create and approve pull requests".
+1. **Title the pull request as a conventional commit**, for example
+   `feat(skill-hints): …` or `fix(model-pool): …`. The squash merge uses the
+   title as the commit message, and the title decides the release:
+   `feat` is a minor release, `fix` and `perf` a patch release, and a breaking
+   change (`feat!:`) a minor release while the version is below 1.0. `docs`,
+   `chore`, `ci`, `test` and `refactor` release nothing.
+2. **The Version bump workflow adds the bump to the pull request.** For each
+   package the branch changes (measured from where it left `main`), it commits
+   the new `package.json` version, the `package-lock.json` entry and one
+   `CHANGELOG.md` line, bumped from the version on `main`. It runs again on
+   every push and title edit, so the bump always matches the title, and it
+   starts CI on the bumped commit so the checks show on the pull request.
+   A title that is not a conventional commit fails the check. A new package
+   keeps the version it is added with, and a version raised by hand (for
+   example to 1.0.0) is kept, even after the workflow has bumped the pull
+   request. A hand-set version that a title could also produce (the next
+   minor or patch, or the next major from 1.0 on) is taken as the workflow's
+   and follows the title.
+3. **Wait for the Version bump check and CI, then merge.** The merge is the
+   release: machines with `marketplace.autoUpdate auto` install a plugin when
+   its version on `main` goes up. A pull request merged before the bump
+   commit lands ships without a version change.
+4. **After CI passes on `main`, the Release workflow tags each new version**
+   at the merge that introduced it and publishes a GitHub release with its
+   changelog section, for example `omp-skill-hints-v0.4.0`. A version that
+   `main` moved past before its CI finished is tagged too. Nothing is
+   published to npm.
 
-The release commit itself does not run CI: the workflow's token does not
-start workflows. It changes only versions and changelogs, and it is merged
-only onto the commit CI just passed, while that commit is still the tip of
-`main`. A release that was held back, for example by a person's review thread,
-is retried after the next passing CI run, including the daily one.
+Two open pull requests that change the same package both bump from the same
+version and conflict in its `CHANGELOG.md`. After the first merges, rebase the
+second onto `main`, take `main`'s side of the conflict, and push; the workflow
+works the bump out again. The bump uses `main`'s copy of `scripts/release/bump.mjs`, never the pull
+request's, and commits only `package.json`, `CHANGELOG.md` and
+`package-lock.json`. A pull request from a fork cannot be pushed to, so its
+check fails until the bump is committed by hand:
+`git fetch upstream main && node scripts/release/bump.mjs --base upstream/main --title "<title>" --pr <number>`. 
 
-release-please tags a merged release by reading the release pull request's
-description, so a review bot must not replace it (in Kody, ignore the title
-keyword `chore: release main`). The workflow refuses to merge a release pull
-request whose description is no longer release-please's, and while a merged
-release is untagged it fails and releases nothing else; otherwise
-release-please would propose the same changes again as a new version.
-
-To roll back, revert the change in a commit typed `fix:`. OMP only moves a
-plugin to a higher version, so a rollback ships as a new patch release, not by
-deleting a tag.
+To roll back, revert the change in a pull request titled `fix: …`. OMP only
+moves a plugin to a higher version, so a rollback ships as a new patch release,
+not by deleting a tag.
 
 ### Upgrading from a checkout that had `mistral-live`
 

@@ -1,0 +1,105 @@
+name: Version bump
+
+# Puts a pull request's version bump into the pull request itself, so merging
+# it is the release. The bump comes from the pull request title, which becomes
+# the squash commit message: feat minor, fix and perf patch (a breaking change
+# is minor below 1.0); docs, chore, ci, test and refactor release nothing.
+# See "Versions and releases" in README.md.
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+    branches:
+      - main
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: version-bump-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        # bash -eo pipefail: a failed bump fails the check even through tee.
+        shell: bash
+    env:
+      SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+    steps:
+      # The pull request's code is checked out without the token; the bump
+      # script that runs is main's copy, never the pull request's.
+      - name: Checkout the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Work out the versions from the title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          # For a fork, origin is the fork; this repository's main goes to upstream.
+          git fetch --no-tags "https://github.com/$BASE_REPO.git" +main:refs/remotes/upstream/main
+          if ! git show upstream/main:scripts/release/bump.mjs > "$RUNNER_TEMP/bump.mjs" 2> /dev/null; then
+            # Only the pull request that adds the script meets this.
+            echo "main has no scripts/release/bump.mjs yet; nothing to check." >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          node "$RUNNER_TEMP/bump.mjs" --base upstream/main --title "$TITLE" --pr "$PR" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Commit the bump to the pull request
+        if: env.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          shopt -s nullglob
+          bumped=(packages/*/package.json packages/*/CHANGELOG.md package-lock.json)
+          git add -- "${bumped[@]}"
+          status=$(git status --porcelain --untracked-files=all)
+          if [ -n "$status" ] && grep -qv '^[MA] ' <<< "$status"; then
+            echo "The bump touched files other than package.json, CHANGELOG.md and package-lock.json; refusing." >> "$GITHUB_STEP_SUMMARY"
+            git status --porcelain --untracked-files=all
+            exit 1
+          fi
+          if git diff --cached --quiet; then
+            echo "Versions already match the title." >> "$GITHUB_STEP_SUMMARY"
+            # If an earlier run pushed the bump but could not start CI on it, start it now.
+            head=$(git rev-parse HEAD)
+            if [ "$SAME_REPO" = "true" ] && git log -1 --format=%s | grep -q '^chore(release): versions for #' \
+               && [ "$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$head" --jq .total_count)" = "0" ]; then
+              gh workflow run ci.yml --repo "$REPO" --ref "$HEAD_REF"
+              echo "Started CI on the bump commit ${head:0:7}." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
+          if [ "$SAME_REPO" != "true" ]; then
+            echo "This pull request comes from a fork, so the workflow cannot push its bump. Run \`git fetch upstream main && node scripts/release/bump.mjs --base upstream/main --title \"<title>\" --pr $PR\` and push the result." >> "$GITHUB_STEP_SUMMARY"
+            git diff --cached --stat
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(release): versions for #$PR"
+          # gh's credential helper reads GH_TOKEN, so the token is not in argv.
+          gh auth setup-git
+          git push "https://github.com/$REPO.git" "HEAD:refs/heads/$HEAD_REF"
+          # A push with this workflow's token starts no workflow, so start CI on
+          # the bumped commit; its checks then show on the pull request's head.
+          gh workflow run ci.yml --repo "$REPO" --ref "$HEAD_REF"

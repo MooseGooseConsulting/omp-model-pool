@@ -1,0 +1,104 @@
+name: Release
+
+# Tags and publishes each package whose version on main has no tag yet, once CI
+# has passed on that commit. The version bump itself arrives with the pull
+# request (see version-bump.yml); machines with marketplace.autoUpdate auto
+# install a plugin when its version on main goes up. Tags and GitHub releases
+# are the record; nothing is published to npm.
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule'))
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Release only the tip of main, and only once CI passed on it
+        id: gate
+        env:
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          tip=$(gh api "repos/$REPO/commits/main" --jq .sha)
+          latest=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$tip&status=completed&per_page=100" --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch" or .event == "schedule")] | sort_by(.created_at) | last | .conclusion // "none"')
+          if [ -n "$RUN_SHA" ] && [ "$RUN_SHA" != "$tip" ]; then
+            echo "CI passed on $RUN_SHA, but main is now at $tip; its own CI run decides." >> "$GITHUB_STEP_SUMMARY"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          elif [ "$latest" != "success" ]; then
+            echo "The latest CI run for main at $tip is '$latest'; nothing released." >> "$GITHUB_STEP_SUMMARY"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+            echo "tip=$tip" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout the tested commit
+        if: steps.gate.outputs.go == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.gate.outputs.tip }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Every untagged version introduced after the package's oldest tag is
+      # tagged at the commit that introduced it, the merge machines installed it
+      # from. A version main moved past before its CI finished, or whose release
+      # failed, is still recorded on a later run.
+      - name: Tag and publish each new version
+        if: steps.gate.outputs.go == 'true'
+        run: |
+          failed=""
+          for pkg in packages/*/package.json; do
+            dir=$(dirname "$pkg")
+            name=$(jq -r .name "$pkg")
+            floor=""
+            for t in $(git tag -l "$name-v*"); do
+              c=$(git rev-list -n 1 "$t")
+              if [ -z "$floor" ] || git merge-base --is-ancestor "$c" "$floor"; then floor=$c; fi
+            done
+            for commit in $(git log --reverse --format=%H ${floor:+"$floor..HEAD"} -- "$pkg"); do
+              version=$(git show "$commit:$pkg" 2> /dev/null | jq -r '.version // empty' || true)
+              [ -n "$version" ] || continue
+              tag="$name-v$version"
+              if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then continue; fi
+              git show "$commit:$dir/CHANGELOG.md" > changelog.md 2> /dev/null || : > changelog.md
+              node --input-type=module -e "
+                import { readFileSync } from 'node:fs';
+                import { changelogSection } from './scripts/release/bump.mjs';
+                process.stdout.write(changelogSection(readFileSync('changelog.md', 'utf8'), process.argv[1]) || 'First release.');
+              " "$version" > notes.md
+              # One failed release does not stop the others; the run fails at the end.
+              if gh release create "$tag" --repo "$REPO" --target "$commit" --title "$name: v$version" --notes-file notes.md; then
+                git tag "$tag" "$commit"
+                echo "- Released $tag at ${commit:0:7}" >> "$GITHUB_STEP_SUMMARY"
+              else
+                failed="$failed $tag"
+                echo "- FAILED to release $tag at ${commit:0:7}" >> "$GITHUB_STEP_SUMMARY"
+              fi
+            done
+          done
+          if [ -n "$failed" ]; then
+            echo "Not released:$failed. The next passing CI run retries them." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
