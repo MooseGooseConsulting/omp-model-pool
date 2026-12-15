@@ -23,15 +23,26 @@ omp plugin install model-pool@omp-model-pool skill-hints@omp-model-pool search-g
 
 ### Update
 
+Let OMP update the plugins by itself. Set this once on every machine:
+
+```bash
+omp config set marketplace.autoUpdate auto
+```
+
+When OMP starts, it refreshes a marketplace whose copy is a day old or older and
+installs each plugin whose version on `main` went up. The new code loads the
+next time OMP starts, so a release reaches a machine within about a day and two
+OMP starts. This also updates plugins from other marketplaces you added.
+
+To update a machine now:
+
 ```bash
 npm run live:update
 ```
 
 That refreshes the marketplace from `main` and reinstalls each plugin you have
 installed, whether or not a new version was released; a plugin you did not
-install is skipped. Restart OMP afterwards. To let OMP
-do this by itself once a day, set `marketplace.autoUpdate: auto`; it then
-installs a plugin when its released version changes.
+install is skipped. Restart OMP afterwards.
 
 ### Try a branch without installing it
 
@@ -61,12 +72,24 @@ supports it, and the guard now handles operators per tool.
 
 ### Versions and releases
 
-Versions are bumped by [release-please](https://github.com/googleapis/release-please)
-from the commit messages on `main`. It keeps one release pull request open;
-merging it updates each changed package's `package.json` and `CHANGELOG.md`
-and tags the package, for example `omp-skill-hints-v0.2.0`. Nothing is
-published to npm. The release workflow needs the repository setting "Allow
+Releases are automatic. When CI passes on the tip of `main`, the Release
+workflow lets [release-please](https://github.com/googleapis/release-please)
+work out each changed package's version from the commit messages, merges its
+release pull request (new `package.json` version and `CHANGELOG.md`) and tags
+the package, for example `omp-skill-hints-v0.2.1`. A `feat` commit makes a minor
+release while the version is below 1.0, a `fix` a patch release; `docs`, `chore`,
+`test`, `ci` and `refactor` commits release nothing. Nothing is published to npm:
+machines install from `main`, so the merged version bump is the release.
+
+Review bots comment on the release pull request's changelog. The org ruleset
+requires every review thread to be resolved, so the workflow resolves bot
+threads and lists them in the run summary; a thread from a person stops the
+release until it is resolved. The workflow needs the repository setting "Allow
 GitHub Actions to create and approve pull requests".
+
+To roll back, revert the change in a commit typed `fix:`. OMP only moves a
+plugin to a higher version, so a rollback ships as a new patch release, not by
+deleting a tag.
 
 ### Upgrading from a checkout that had `mistral-live`
 
@@ -91,7 +114,7 @@ npm run test:e2e
 
 Deterministic and offline: a Node loopback server implements OpenAI-style
 `/v1/chat/completions` for a generated `agentDir/models.yml` provider, and a
-real installed OMP (CI pins v19.4.9) runs against it. The native picker
+real installed OMP (in CI, the latest OMP release) runs against it. The native picker
 walkthrough uses Bun 1.4.4 to drive OMP in a pseudoterminal. No
 credentials and no network leave the process — the fixture is the only
 inference endpoint, and proxy variables point away from the internet.
@@ -115,9 +138,11 @@ Every assertion is taken from the host's own record, never the extension's log:
   `model-pool.json`.
 
 An absent binary, a timeout, a CLI error, a malformed transcript or a model
-mismatch fails the suite. CI pins a published `omp-linux-x64` release asset
-(kept up to date by Renovate with its matching `SHA256SUMS.txt` digest) and
-verifies its SHA-256 before use.
+mismatch fails the suite. CI downloads `omp-linux-x64` from the latest OMP
+release and checks it against that release's `SHA256SUMS.txt`, on every push
+and once a day, because machines install new OMP releases by themselves. A
+failed daily run opens or comments on the issue "CI fails on the latest OMP",
+and nothing is released until CI passes again.
 
 ## Live gateway smoke test (optional)
 
