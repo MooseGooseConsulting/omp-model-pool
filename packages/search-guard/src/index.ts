@@ -256,12 +256,15 @@ function register(pi: ExtensionAPI, options: GuardOptions): void {
       const passing = state.passUntil !== undefined && at <= state.passUntil;
       if (passing || (!sameBatch && state.count >= MAX_CONSECUTIVE_BLOCKS)) {
         // The whole parallel batch passes, not only its first call. The first
-        // call carries a note saying why it ran and what to do next time.
+        // call carries a note saying why it ran and what to do next time. This
+        // note is not held back by the cooldown: it says something the two stop
+        // messages did not (that the query ran although it was still wrong), and
+        // without it the agent learns only that a third try gets through.
         if (!passing) strikes.set(agentKey, { count: 0, batchStartAt: 0, passUntil: at + BATCH_WINDOW_MS });
         log({ ...base, decision: "allow_after_teach" });
         if (passing || !cfg.notes) return;
         markTaught(agentKey, at);
-        return { additionalContext: afterLimitMessage(event.toolName, profile) };
+        return { additionalContext: afterLimitMessage(event.toolName, profile, result) };
       }
     }
     // The window is anchored to the batch's first block. Refreshing it on every

@@ -4,8 +4,10 @@
 //   node consensus.mjs <queries.jsonl> <labels-a.tsv> <labels-b.tsv> [labels-third.tsv] [--out labels.jsonl]
 //
 // A label file has one line per query: the id, a tab, then good | lookup | mixed | bad.
-// Without a third file the queries still open are written to adjudicate.txt for a third labeller.
-// When all three differ the query is labelled mixed: the guard then owes it a note, never a stop.
+// A query is labelled when two labellers gave it the same label. When three labellers gave three
+// different labels it is labelled mixed: the guard then owes it a note, never a stop.
+// Anything else is still open (two labels that differ, or a labeller gave no answer and the rest
+// do not agree) and is written to adjudicate.txt for the labeller that has not answered yet.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
@@ -44,10 +46,11 @@ for (const [id, row] of queries) {
     confusion[a][b]++;
     if (a === b) agreed++;
   }
-  let label;
-  if (a && a === b) label = a;
-  else if (c) label = c === a || c === b ? c : "mixed";
-  else {
+  const votes = [a, b, c].filter(Boolean);
+  const majority = LABELS.find(candidate => votes.filter(vote => vote === candidate).length >= 2);
+  // A missing answer is not a vote: one label, or two that differ, decides nothing.
+  const label = majority ?? (votes.length === 3 ? "mixed" : undefined);
+  if (label === undefined) {
     open.push(`${id}\t${String(row.query).replace(/\s+/g, " ").slice(0, 500)}`);
     continue;
   }

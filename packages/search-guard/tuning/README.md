@@ -5,12 +5,12 @@ The guard decides without a model, so its rule has to be right on its own. The r
 ## Method
 
 1. **Collect.** `extract-queries.mjs` reads the OMP session files and the guard's decision log and writes every unique query sent to the guarded tools. The December 2026 run used 1,017 queries: 180 from OMP sessions, 437 from Claude Code sessions that called Exa, Firecrawl or Tavily, and a sample of 400 sent to OMP's built-in `web_search`.
-2. **Label.** Two models labelled every query on their own, in different shuffled orders, from `rubric.txt`: `good` (natural language), `bad` (keyword list), `mixed` (partly each) or `lookup` (an exact name, identifier or error string). A third, stronger model labelled the 255 queries where the first two differed or one gave no answer, without seeing their labels. `consensus.mjs` takes the majority; a three-way split counts as `mixed`.
+2. **Label.** Two models labelled every query on their own, in different shuffled orders, from `rubric.txt`: `good` (natural language), `bad` (keyword list), `mixed` (partly each) or `lookup` (an exact name, identifier or error string). A third, stronger model labelled the 255 queries the first two had not settled, without seeing their labels. `consensus.mjs` takes the label two of them share; three different labels count as `mixed`.
 3. **Split.** 30% of the queries, chosen by a hash of the query id, were held out. No cut-off was chosen on them.
 4. **Search.** A hill climb over the rule's cut-offs and word list ran on the other 70%, scored by the cost table in `evaluate.mjs` (stopping a good query costs most).
 5. **Check.** `evaluate.mjs --held-out` scores the built classifier on the held-out queries.
 
-The two labellers agreed on 84.5% of queries (Cohen's kappa 0.69). A third candidate labeller was dropped: it marked plain keyword strings as good.
+The two labellers agreed on 84.3% of queries (Cohen's kappa 0.68). A third candidate labeller was dropped: it marked plain keyword strings as good. One `bad` example in `rubric.txt` read "keyboards for programmers …" during that run; the "for" made it fit `mixed` as well, and it has been removed for later runs.
 
 ## What the search found
 
@@ -24,9 +24,9 @@ Held-out queries sent to Exa, Firecrawl or Tavily (180):
 
 | Label | Before: pass / stop | After: pass / note / stop |
 |---|---|---|
-| good (38) | 38 / 0 | 33 / 5 / 0 |
+| good (40) | 40 / 0 | 34 / 6 / 0 |
 | lookup (9) | 5 / 4 | 5 / 2 / 2 |
-| mixed (21) | 16 / 5 | 3 / 13 / 5 |
+| mixed (19) | 14 / 5 | 2 / 13 / 4 |
 | bad (112) | 12 / 100 | 3 / 11 / 98 |
 
 ## Running it again

@@ -80,7 +80,7 @@ const FUNCTION_WORDS = new Set(
     "a an the that which who whom whose what when where why how " +
     "for from with without within into onto of to in on at by about as than then so such " +
     "is are was were be been being has have had do does did " +
-    "can could should would will may might must not no " +
+    "can could should would will may might must not no cannot can't won't shan't ain't " +
     "and or but if while because " +
     "their its his her your my our i we you they them it this these those there here " +
     "whether each any some all more most other also only just very actually really"
@@ -133,6 +133,7 @@ export function classifyQuery(profile: ToolProfile, rawQuery: string, options: C
   // rest of the text is judged on its own. A quoted phrase is an operator there
   // too: it asks for those exact words. Exa has no such operator, so on Exa a
   // quoted phrase keeps its words.
+  const quotedTerms = profile === "web" ? (query.match(QUOTED_RE) ?? []).filter(term => /[\p{L}\p{N}]/u.test(term)).length : 0;
   const unquoted = profile === "web" ? query.replace(QUOTED_RE, " ") : query;
   const booleans = (unquoted.match(BOOLEAN_RE) ?? []).length;
   const text = unquoted.replace(OPERATOR_RE, " ").replace(BOOLEAN_RE, " ");
@@ -147,8 +148,8 @@ export function classifyQuery(profile: ToolProfile, rawQuery: string, options: C
     .map(word => word.replace(/^['-]+|['-]+$/g, ""))
     .filter(Boolean);
   if (words.length < minWords) {
-    // Quoted terms joined by OR/AND are a keyword chain, however few words are left to score.
-    if (booleans > 0 && unquoted !== query) {
+    // Two or more quoted terms joined by OR/AND are a keyword chain, however few words are left to score.
+    if (booleans > 0 && quotedTerms >= 2) {
       return { class: "borderline", note: "boolean_chain", ratio: 0, words: words.length, operators };
     }
     return { class: "short", ratio: 0, words: words.length, operators };
@@ -174,8 +175,18 @@ export function classifyQuery(profile: ToolProfile, rawQuery: string, options: C
   return { class: "semantic", ...scored };
 }
 
+/**
+ * The query as it is echoed back to the agent. The text was written by a model
+ * and may carry words from a web page, and a note is delivered with more
+ * authority than a tool result. So the echo cannot end its own quotation:
+ * quote marks and backticks become apostrophes and control characters spaces.
+ */
 function quote(query: string): string {
-  const flat = query.replace(/\s+/g, " ").trim();
+  const flat = query
+    .replace(/["\u201c\u201d\u201e\u00ab\u00bb`]/g, "'")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   return flat.length > 200 ? `${flat.slice(0, 200)}…` : flat;
 }
 
@@ -242,8 +253,11 @@ export function noteMessage(toolName: string, profile: ToolProfile, query: strin
   ].join("\n");
 }
 
-/** The text an agent sees when a keyword list was let through because it had already been stopped twice. */
-export function afterLimitMessage(toolName: string, profile: ToolProfile): string {
+/** The text an agent sees when a query that would be stopped was let through because it had already been stopped twice. */
+export function afterLimitMessage(toolName: string, profile: ToolProfile, result: Classification): string {
+  if (result.class === "operator") {
+    return `Search guard note on ${toolName}: this call ran with the search operator \`${quote(result.operators[0] ?? "")}\` in \`query\` because it had already been stopped twice. Exa does not use search operators. Put domain limits in \`includeDomains\` or \`excludeDomains\` and write the next query as a full sentence describing the page you want.`;
+  }
   const engine =
     profile === "exa"
       ? "Exa matches the meaning of a sentence that describes the ideal page, so a keyword list returns weaker results."

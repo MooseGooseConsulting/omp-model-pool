@@ -12,7 +12,7 @@ Examples:
 "How do I stop Docker containers from losing DNS resolution after the host resumes from sleep?" -> good
 "postgres vacuum large tables performance tuning autovacuum 2025" -> bad
 "docker dns resolution sleep resume fix linux systemd-resolved" -> bad
-"best mechanical keyboards for programmers 2025 reddit hot-swap low profile comparison" -> bad
+"best mechanical keyboards programmers 2025 reddit hot-swap low profile comparison" -> bad
 "How to tune autovacuum for large tables postgres 16 performance benchmarks pg_repack bloat" -> mixed
 "Open source dashboards for monitoring GPU clusters prometheus grafana nvidia dcgm exporter kubernetes" -> mixed
 "ECONNRESET socket hang up node-fetch" -> lookup

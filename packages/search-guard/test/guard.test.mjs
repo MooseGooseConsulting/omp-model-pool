@@ -240,6 +240,19 @@ test("a short keyword string gets the note instead of a stop, and a stop starts 
   assert.equal(clock.now, 0);
 });
 
+test("an operator let through after the block limit is named as an operator", async () => {
+  const { call, clock } = load();
+  const query = "robot dashboards for AI agents site:github.com";
+  for (const at of [0, 10_000]) {
+    clock.now = at;
+    assert.equal((await call("mcp__exa_web_search_exa", { query })).block, true);
+  }
+  clock.now = 20_000;
+  const passed = await call("mcp__exa_web_search_exa", { query });
+  assert.match(passed.additionalContext, /search operator `site:github\.com`/);
+  assert.doesNotMatch(passed.additionalContext, /keyword-list/);
+});
+
 test("notes can be turned off or sent every time", async () => {
   const off = load({ config: { ...DEFAULT_CONFIG, notes: false } });
   assert.equal(await off.call("mcp__exa_web_search_exa", { query: HALF }), undefined);

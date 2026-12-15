@@ -41,7 +41,7 @@ An agent gets a note at most once every 10 minutes, so a burst of searches does 
 
 ## Block limit
 
-The same agent is stopped at most twice in a row. Its next call then runs with a note saying why, and is logged as `allow_after_teach`. Blocks within 3 seconds of the first one count as one batch, so three parallel keyword queries are one strike, not three. A query that passes resets the count. Empty queries are always stopped and do not count.
+The same agent is stopped at most twice in a row. Its next call then runs with a note saying why, and is logged as `allow_after_teach`. That note is not held back by the cooldown: it tells the agent the query ran although it was still wrong, which the two stop messages did not. Blocks within 3 seconds of the first one count as one batch, so three parallel keyword queries are one strike, not three. A query that passes resets the count. Empty queries are always stopped and do not count.
 
 ## Decision log
 

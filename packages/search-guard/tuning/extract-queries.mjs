@@ -6,6 +6,7 @@
 //
 // A call is recorded in a session file either as a direct tool call or as a shell command that
 // runs the tool's shim (`mcp__exa_web_search_exa 'query' --numResults 8`, or `-j '{"query": ...}'`).
+import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -90,8 +91,14 @@ function queriesInCommand(command) {
 }
 
 function sessionFiles(dir, out = []) {
-  if (!existsSync(dir)) return out;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    // A missing or unreadable directory is skipped; the rest are still read.
+    return out;
+  }
+  for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) sessionFiles(full, out);
     else if (entry.name.endsWith(".jsonl")) out.push(full);
@@ -99,7 +106,22 @@ function sessionFiles(dir, out = []) {
   return out;
 }
 
-const calls = [];
+// Queries are merged as they are found, so memory grows with the number of unique queries only.
+const unique = new Map();
+let calls = 0;
+function add(tool, query) {
+  calls++;
+  const text = query.replace(/\s+/g, " ").trim();
+  // Shell variables and fragments with no words are extraction noise, not queries.
+  if (!/[a-z]{2}/i.test(text) || text.startsWith("$")) return;
+  const profile = profileOf(tool);
+  // Case is kept: the classifier reads upper-case OR/AND as operators and lower-case ones as words.
+  const key = `${profile}\u0000${text}`;
+  const row = unique.get(key) ?? { profile, query: text, count: 0 };
+  row.count++;
+  unique.set(key, row);
+}
+
 for (const file of sessionFiles(path.join(agentDir, "sessions"))) {
   const lines = createInterface({ input: createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
   try {
@@ -116,8 +138,10 @@ for (const file of sessionFiles(path.join(agentDir, "sessions"))) {
       for (const item of content) {
         if (item?.type !== "toolCall" || typeof item.name !== "string") continue;
         const input = item.arguments ?? {};
-        if (TOOL_RE.test(item.name) && typeof input.query === "string") calls.push({ tool: item.name, query: input.query });
-        else if (item.name === "bash" && typeof input.command === "string") calls.push(...queriesInCommand(input.command));
+        if (TOOL_RE.test(item.name) && typeof input.query === "string") add(item.name, input.query);
+        else if (item.name === "bash" && typeof input.command === "string") {
+          for (const found of queriesInCommand(input.command)) add(found.tool, found.query);
+        }
       }
     }
   } catch {
@@ -125,15 +149,17 @@ for (const file of sessionFiles(path.join(agentDir, "sessions"))) {
   }
 }
 
-// The decision log holds what the hook itself saw.
+// The decision log holds what the hook itself saw. It is rotated at 5 MiB, so it is read whole.
 const decisionLog = path.join(agentDir, "search-guard", "decisions.jsonl");
 if (existsSync(decisionLog)) {
   for (const line of readFileSync(decisionLog, "utf8").split("\n")) {
     if (!line) continue;
     try {
       const entry = JSON.parse(line);
-      if (typeof entry.query === "string" && typeof entry.toolName === "string" && TOOL_RE.test(entry.toolName)) {
-        calls.push({ tool: entry.toolName, query: entry.query });
+      // An entry with queryChars holds only the first part of a long query; a prefix is not the query.
+      const whole = typeof entry.queryChars !== "number" || entry.queryChars <= String(entry.query).length;
+      if (whole && typeof entry.query === "string" && typeof entry.toolName === "string" && TOOL_RE.test(entry.toolName)) {
+        add(entry.toolName, entry.query);
       }
     } catch {
       // A torn line is skipped.
@@ -141,17 +167,10 @@ if (existsSync(decisionLog)) {
   }
 }
 
-const unique = new Map();
-for (const { tool, query } of calls) {
-  const text = query.replace(/\s+/g, " ").trim();
-  // Shell variables and fragments with no words are extraction noise, not queries.
-  if (!/[a-z]{2}/i.test(text) || text.startsWith("$")) continue;
-  const profile = profileOf(tool);
-  const key = `${profile}\u0000${text.toLowerCase()}`;
-  const row = unique.get(key) ?? { profile, query: text, count: 0 };
-  row.count++;
-  unique.set(key, row);
-}
-const rows = [...unique.values()].map((row, index) => ({ id: `q${String(index + 1).padStart(4, "0")}`, source: "omp", ...row }));
+// The id is a hash of the query, not a running number: evaluate.mjs holds queries out by id, so the
+// same query must land on the same side of the split however the session files are read.
+const rows = [...unique.values()]
+  .map(row => ({ id: `q${createHash("sha1").update(`${row.profile}\u0000${row.query}`).digest("hex").slice(0, 12)}`, source: "omp", ...row }))
+  .sort((a, b) => a.id.localeCompare(b.id));
 writeFileSync(outFile, rows.map(row => JSON.stringify(row)).join("\n") + (rows.length ? "\n" : ""));
-console.log(`${calls.length} calls, ${rows.length} unique queries written to ${outFile}`);
+console.log(`${calls} calls, ${rows.length} unique queries written to ${outFile}`);
