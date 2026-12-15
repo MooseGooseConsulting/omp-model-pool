@@ -132,7 +132,8 @@
   {
     "tool": "mcp__exa_web_search_exa",
     "query": "arXiv 2611.35121 Decision Models as Rerankers paper tables benchmark",
-    "class": "borderline"
+    "class": "borderline",
+    "note": "few_connecting_words"
   },
   {
     "tool": "mcp__exa_web_search_exa",
@@ -157,17 +158,20 @@
   {
     "tool": "mcp__exa_web_search_exa",
     "query": "Project docs and released checkpoint repositories for optimized native System One decision model inference on Apple Silicon Mac Studio (M-series Max or Ultra, MLX, Core ML or optimized community build) and AMD Ryzen AI Max+ 395 / N5 AI Pro Max Strix Halo (gfx1151 ROCm tuned iGPU or FastFlowLM XDNA 2 NPU). Find production-capable native typed decisions for higher scoring open models and compact alternatives. Search beyond d3: local Perplexity Decider v1.2 or Flash, Clef-Flash, Base Labs Elephant or Mammoth, StartLux, Kev, Fastino GLiDE, H2O-Lightning, Strands, and advanced d3 turbo or ultra. Look for exact weights and native HTTP where available.",
-    "class": "borderline"
+    "class": "borderline",
+    "note": "few_connecting_words"
   },
   {
     "tool": "mcp__exa_web_search_exa",
     "query": "Primary GitHub model server repos and tested deployments for top open-weight typed System One decision models on one 24GB RTX 3090 and one 32GB RTX 5090 or RTX PRO 6000 Blackwell. Look beyond Decision 3: Torchcast Decision 31B or 4B, MetaDecision Rain, H2O Lightning, Karpo, Strands Decider 31B or 26B A4B, Base Labs Mammoth or Bison and Groundhog, Perplexity Decider, Fastino GLiDE, REAX, KnowLine. Find actual downloadable quant weights or adapter plus correct specialized serving head and measured or documented one-card recipes: NVFP4, FP8, INT8, INT4 GPTQ, EXL3, nInfer, OpenJev, SGLang, tuned vLLM or other optimized decision runtimes.",
-    "class": "borderline"
+    "class": "borderline",
+    "note": "few_connecting_words"
   },
   {
     "tool": "mcp__exa_web_search_exa",
     "query": "Primary repository issues, tuned branch documentation and measured runs for native typed decision models System One inference on one Intel Arc Pro B70 32GB Battlemage (vLLM XPU extension, OpenVINO, SYCL Level Zero, Intel Vulkan cooperative-matrix custom kernels, patched llama.cpp or other specialized oneAPI backend), with model examples Clef-Flash, Kev 4B, d3 decision, Liquid d1-2B, Strands Decider, Perplexity Decider, Fastino GLiDE or OpenJev. Distinguish a typed decision head or systemone endpoint from generic chat and one GPU from dual tensor parallel.",
-    "class": "borderline"
+    "class": "borderline",
+    "note": "few_connecting_words"
   },
   {
     "tool": "mcp__exa_web_search_exa",
@@ -217,7 +221,8 @@
   {
     "tool": "mcp__exa_web_search_exa",
     "query": "open source agentic robot cockpit web dashboard where an LLM agent and a human both control a ROS 2 robot, live 3D view, chat, MCP",
-    "class": "semantic"
+    "class": "borderline",
+    "note": "keyword_tail"
   },
   {
     "tool": "mcp__exa_web_search_exa",
@@ -227,17 +232,20 @@
   {
     "tool": "mcp__exa_web_search_exa",
     "query": "github project: AI agent operating system for robots with web interface, teleop, maps, camera, LLM tool calls, ROS 2 Jazzy",
-    "class": "borderline"
+    "class": "borderline",
+    "note": "few_connecting_words"
   },
   {
     "tool": "mcp__exa_web_search_exa",
     "query": "Claude Code or Codex controlling a physical robot via MCP, open source repo with dashboard, 2026",
-    "class": "borderline"
+    "class": "borderline",
+    "note": "few_connecting_words"
   },
   {
     "tool": "mcp__exa_web_search_exa",
     "query": "ROS 2 MCP server with built-in web UI visualization for AI agents controlling real robots 2026",
-    "class": "borderline"
+    "class": "borderline",
+    "note": "few_connecting_words"
   },
   {
     "tool": "mcp__exa_web_search_exa",
@@ -262,7 +270,8 @@
   {
     "tool": "mcp__firecrawl_search",
     "query": "agent-first robotics cockpit launched 2026",
-    "class": "keyword_list"
+    "class": "borderline",
+    "note": "short_keyword_string"
   },
   {
     "tool": "mcp__firecrawl_search",
@@ -272,7 +281,8 @@
   {
     "tool": "mcp__firecrawl_search",
     "query": "Show HN robot control interface for AI agents",
-    "class": "borderline"
+    "class": "borderline",
+    "note": "few_connecting_words"
   },
   {
     "tool": "mcp__firecrawl_search",
@@ -282,7 +292,8 @@
   {
     "tool": "mcp__firecrawl_search",
     "query": "robot control dashboard for LLM agents site:news.ycombinator.com",
-    "class": "borderline"
+    "class": "borderline",
+    "note": "few_connecting_words"
   },
   {
     "tool": "mcp__firecrawl_search",
@@ -297,7 +308,7 @@
   {
     "tool": "mcp__firecrawl_search",
     "query": "\"agent-first\" robot control interface",
-    "class": "keyword_list"
+    "class": "short"
   },
   {
     "tool": "mcp__firecrawl_search",

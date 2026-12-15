@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { classifyQuery, teachingMessage } from "../dist/classify.js";
+import { afterLimitMessage, classifyQuery, noteMessage, teachingMessage } from "../dist/classify.js";
 
 const profiles = {
   mcp__exa_web_search_exa: "exa",
@@ -15,15 +15,17 @@ const profiles = {
 const logged = JSON.parse(readFileSync(new URL("./fixtures/logged-queries.json", import.meta.url), "utf8"));
 
 test("every logged query keeps its recorded class", () => {
-  for (const { tool, query, class: expected } of logged) {
-    assert.equal(classifyQuery(profiles[tool], query).class, expected, query);
+  for (const { tool, query, class: expected, note } of logged) {
+    const result = classifyQuery(profiles[tool], query);
+    assert.equal(result.class, expected, query);
+    assert.equal(result.note, note, query);
   }
 });
 
-test("the logged set splits into keyword lists that stop and sentences that pass", () => {
+test("the logged set splits into keyword lists that stop, partial ones that get a note and sentences that pass", () => {
   const counts = Object.create(null);
   for (const { class: name } of logged) counts[name] = (counts[name] ?? 0) + 1;
-  assert.deepEqual({ ...counts }, { keyword_list: 14, borderline: 9, semantic: 48 });
+  assert.deepEqual({ ...counts }, { keyword_list: 12, borderline: 11, semantic: 47, short: 1 });
 });
 
 test("a keyword list has no connecting words; a sentence does", () => {
@@ -37,9 +39,9 @@ test("operators are valid on web-search tools and are set aside before scoring",
   const allowed = classifyQuery("web", "AI agent controlling a mobile robot from a web dashboard site:reddit.com");
   assert.equal(allowed.class, "semantic");
   assert.deepEqual(allowed.operators, ["site:reddit.com"]);
-  assert.equal(classifyQuery("web", "robot cockpit lidar teleop dashboard site:github.com -site:reddit.com").class, "keyword_list");
+  assert.equal(classifyQuery("web", "robot cockpit lidar teleop camera dashboard site:github.com -site:reddit.com").class, "keyword_list");
   // A boolean chain is still a keyword list once its connectives are removed.
-  assert.equal(classifyQuery("web", '("System One" OR "typed decisions") (benchmark OR leaderboard OR dataset)').class, "keyword_list");
+  assert.equal(classifyQuery("web", "robot OR rover cockpit AND lidar teleop camera dashboard").class, "keyword_list");
 });
 
 test("Exa takes no search operators, in any letter case", () => {
@@ -61,7 +63,10 @@ test("thresholds are configurable", () => {
   const query = "robot control dashboard for LLM agents";
   assert.equal(classifyQuery("web", query).class, "borderline");
   assert.equal(classifyQuery("web", query, { ratioThreshold: 0.2 }).class, "keyword_list");
-  assert.equal(classifyQuery("web", "robot cockpit dashboard", { minWords: 3 }).class, "keyword_list");
+  assert.equal(classifyQuery("web", "robot cockpit dashboard", { minWords: 3, blockMinWords: 3 }).class, "keyword_list");
+  assert.equal(classifyQuery("web", "robot cockpit lidar teleop dashboard", { blockMinWords: 5 }).class, "keyword_list");
+  // blockMinWords never drops below minWords.
+  assert.equal(classifyQuery("web", "robot cockpit dashboard", { minWords: 4, blockMinWords: 2 }).class, "short");
 });
 
 test("the message names the tool, quotes the query and shows a rewrite for that tool", () => {
@@ -89,5 +94,61 @@ test("contractions count as the function words they contain", () => {
     assert.notEqual(classifyQuery("exa", query).class, "keyword_list", query);
   }
   // A possessive on a keyword does not turn a keyword list into a sentence.
-  assert.equal(classifyQuery("exa", "Kubernetes' scheduler architecture tradeoffs benchmark").class, "keyword_list");
+  assert.equal(classifyQuery("exa", "Kubernetes' scheduler architecture tradeoffs benchmark comparison").class, "keyword_list");
+});
+
+test("a query that is partly a keyword list is borderline, with the reason", () => {
+  const few = classifyQuery("exa", "ROS 2 MCP server with built-in web UI visualization for AI agents controlling real robots 2026");
+  assert.deepEqual([few.class, few.note], ["borderline", "few_connecting_words"]);
+
+  // Four or five bare terms may be an exact lookup, so they are not stopped.
+  const short = classifyQuery("exa", "CVE-2026-73421 next-auth fixed version");
+  assert.deepEqual([short.class, short.note], ["borderline", "short_keyword_string"]);
+  assert.equal(classifyQuery("exa", "telegraf prometheusremotewrite serializer string fields dropped").class, "keyword_list");
+
+  // A real sentence with a pile of terms after it.
+  const tail = classifyQuery("web", "how do you deploy a ROS 2 colcon workspace to the robot: ansible, docker, debian packages, rsync install tree");
+  assert.deepEqual([tail.class, tail.note], ["borderline", "keyword_tail"]);
+  assert.equal(tail.tail, "robot ansible docker debian packages rsync install tree");
+  assert.equal(classifyQuery("web", "how do you deploy a ROS 2 colcon workspace to the robot with ansible or docker").class, "semantic");
+  assert.equal(classifyQuery("web", "how do you deploy a workspace to the robot ansible docker debian packages rsync", { tailWords: 9 }).class, "semantic");
+});
+
+test("a quoted phrase is an exact-match operator on web-search tools, and plain words on Exa", () => {
+  // The quoted error text is set aside; too little is left to judge.
+  assert.equal(classifyQuery("web", '"tpm_ftpm_tee" "NULL pointer dereference" Jetson').class, "short");
+  assert.equal(classifyQuery("web", "\u201cNULL pointer dereference in the tee driver\u201d Jetson").class, "short");
+  // The words outside the quotes are still checked.
+  assert.equal(classifyQuery("web", '"install_fail" Jetson ISO installer Orin Nano black screen').class, "keyword_list");
+  assert.equal(classifyQuery("web", 'A forum thread where someone fixed the "Waiting for device to expose ssh" error').class, "semantic");
+  // Exa has no exact-phrase operator, so the same text is a keyword list there.
+  assert.equal(classifyQuery("exa", '"tpm_ftpm_tee" "NULL pointer dereference" Jetson boot hang modprobe').class, "keyword_list");
+  // Quoted terms joined by OR are a keyword chain even when nothing else is left.
+  const chain = classifyQuery("web", '("System One" OR "typed decisions") (benchmark OR leaderboard OR dataset)');
+  assert.deepEqual([chain.class, chain.note], ["borderline", "boolean_chain"]);
+  assert.equal(classifyQuery("web", "TCP OR UDP").class, "short");
+});
+
+test("the note says the call ran, why it is partial and what to write next time", () => {
+  const query = "ROS 2 MCP server with built-in web UI visualization for AI agents controlling real robots 2026";
+  const exa = noteMessage("mcp__exa_web_search_exa", "exa", query, classifyQuery("exa", query));
+  assert.match(exa, /^Search guard note on mcp__exa_web_search_exa: the call ran, but `query` reads partly as a keyword list \(16 words, few connecting words\)\./);
+  assert.ok(exa.includes(`Your query: "${query}"`));
+  assert.match(exa, /includeDomains/);
+  assert.match(exa, /Instead of: .*\nWrite: /);
+  assert.match(exa, /Do not repeat this search only to rephrase it\.$/);
+
+  const tailQuery = "how do you deploy a ROS 2 colcon workspace to the robot: ansible, docker, debian packages, rsync install tree";
+  const tail = noteMessage("mcp__firecrawl_search", "web", tailQuery, classifyQuery("web", tailQuery));
+  assert.match(tail, /ends in a run of unconnected terms: "robot ansible docker debian packages rsync install tree"/);
+  assert.match(tail, /`site:host` and "quoted phrases" are fine/);
+  assert.doesNotMatch(tail, /exact lookup/);
+
+  const shortQuery = "CVE-2026-73421 next-auth fixed version";
+  const short = noteMessage("mcp__tavily_search", "web", shortQuery, classifyQuery("web", shortQuery));
+  assert.match(short, /4 terms with no connecting words\)\. If it is an exact lookup of a name, an identifier or an error message, it is fine as it is\./);
+
+  const after = afterLimitMessage("mcp__exa_web_search_exa", "exa");
+  assert.match(after, /already been stopped twice/);
+  assert.match(afterLimitMessage("mcp__firecrawl_search", "web"), /written as a sentence/);
 });

@@ -1,0 +1,23 @@
+You label search queries that AI agents sent to semantic search engines. Judge only HOW each query is phrased, never its topic or whether you know the subject.
+
+Give each query exactly one label:
+
+good   - Written as natural language. A full sentence, a question, or a descriptive phrase whose words are joined by grammar (articles, prepositions, verbs) and that says what the wanted page is or what the searcher wants to know. A search operator such as site:example.com or a "quoted phrase" beside natural language is still good.
+bad    - A keyword list. Terms strung together with little or no grammar: topic words, product names, versions and years placed side by side, tag piles, boolean chains (X OR Y AND Z). It reads like a set of tags, not like something a person would say aloud.
+mixed  - Partly natural language, partly keyword pile. It has some real grammar but also a stack of four or more unconnected terms, or a keyword tail tacked on the end (extra topics, years, site names). A rewrite would clearly help, but it is not a pure keyword list.
+lookup - An exact lookup where a sentence would add nothing: one to three words, a product or person name, an exact error message, an identifier, a paper ID, a URL, a file or function name, possibly with one or two qualifying words.
+
+Examples:
+"A blog post by an engineer explaining how they cut PostgreSQL vacuum time on very large tables" -> good
+"How do I stop Docker containers from losing DNS resolution after the host resumes from sleep?" -> good
+"postgres vacuum large tables performance tuning autovacuum 2025" -> bad
+"docker dns resolution sleep resume fix linux systemd-resolved" -> bad
+"best mechanical keyboards for programmers 2025 reddit hot-swap low profile comparison" -> bad
+"How to tune autovacuum for large tables postgres 16 performance benchmarks pg_repack bloat" -> mixed
+"Open source dashboards for monitoring GPU clusters prometheus grafana nvidia dcgm exporter kubernetes" -> mixed
+"ECONNRESET socket hang up node-fetch" -> lookup
+"arXiv 2401.01234" -> lookup
+"Tailscale pricing" -> lookup
+
+Input: one query per line, as an id, a tab, then the query text.
+Output: one line per query, in the same order: the id, a tab, then the label. Output nothing else: no explanations, no headings, no code fences. Label every query.
