@@ -4,7 +4,7 @@
     "name": "MooseGooseConsulting"
   },
   "metadata": {
-    "description": "oh-my-pi extensions: selectable model pools, skill hints and a semantic-search guard."
+    "description": "oh-my-pi extensions and rules: selectable model pools, skill hints, a semantic-search guard and shared rules."
   },
   "plugins": [
     {
@@ -21,6 +21,11 @@
       "name": "search-guard",
       "source": "./packages/search-guard",
       "description": "Teach agents to write semantic queries for Exa, Firecrawl and Tavily search."
+    },
+    {
+      "name": "rules",
+      "source": "./packages/rules",
+      "description": "Shared rules: reply formatting, commit messages that say why, desktop before guessing."
     }
   ]
 }
