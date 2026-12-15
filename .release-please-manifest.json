@@ -1,5 +1,5 @@
 {
-  "packages/model-pool": "0.3.0",
-  "packages/skill-hints": "0.3.0",
-  "packages/search-guard": "0.3.0"
+  "packages/model-pool": "0.4.0",
+  "packages/skill-hints": "0.4.0",
+  "packages/search-guard": "0.4.0"
 }
