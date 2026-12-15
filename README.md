@@ -87,6 +87,11 @@ threads and lists them in the run summary; a thread from a person stops the
 release until it is resolved. The workflow needs the repository setting "Allow
 GitHub Actions to create and approve pull requests".
 
+The release commit itself does not run CI: the workflow's token does not
+start workflows. It changes only versions and changelogs, and it is merged
+only onto the commit CI just passed, while that commit is still the tip of
+`main`.
+
 To roll back, revert the change in a commit typed `fix:`. OMP only moves a
 plugin to a higher version, so a rollback ships as a new patch release, not by
 deleting a tag.

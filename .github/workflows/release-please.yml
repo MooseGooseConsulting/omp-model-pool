@@ -42,18 +42,21 @@ jobs:
         env:
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
         # release-please reads main as it is now, not the commit CI checked. If
-        # main moved on, the CI run for the new tip makes the decision.
+        # main moved on, the CI run for the new tip makes the decision. The most
+        # recent completed CI run on the tip decides, so a later failure (for
+        # example the daily run against a new OMP) outweighs an older pass.
         run: |
           tip=$(gh api "repos/$REPO/commits/main" --jq .sha)
-          passed=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$tip&status=success" --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch" or .event == "schedule")] | length')
+          latest=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$tip&status=completed&per_page=100" --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch" or .event == "schedule")] | sort_by(.created_at) | last | .conclusion // "none"')
           if [ -n "$RUN_SHA" ] && [ "$RUN_SHA" != "$tip" ]; then
             echo "CI passed on $RUN_SHA, but main is now at $tip; its own CI run decides." >> "$GITHUB_STEP_SUMMARY"
             echo "go=false" >> "$GITHUB_OUTPUT"
-          elif [ "$passed" = "0" ]; then
-            echo "No passing CI run for main at $tip; nothing released." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$latest" != "success" ]; then
+            echo "The latest CI run for main at $tip is '$latest'; nothing released." >> "$GITHUB_STEP_SUMMARY"
             echo "go=false" >> "$GITHUB_OUTPUT"
           else
             echo "go=true" >> "$GITHUB_OUTPUT"
+            echo "tested=$tip" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Open or update the release pull request
@@ -66,33 +69,47 @@ jobs:
       - name: Merge the pending release pull request
         if: steps.gate.outputs.go == 'true'
         env:
+          TESTED: ${{ steps.gate.outputs.tested }}
           THREADS_QUERY: >-
             query($owner: String!, $name: String!, $pr: Int!) {
             repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
             reviewThreads(first: 100) { nodes { id isResolved
-            comments(first: 1) { nodes { author { __typename login } body } } } } } } }
+            comments(first: 100) { nodes { author { __typename login } body } } } } } } }
           RESOLVE_MUTATION: >-
             mutation($thread: ID!) { resolveReviewThread(input: {threadId: $thread}) { thread { isResolved } } }
         # Picks up any pending release pull request, including one an earlier
-        # run failed to merge. The org ruleset requires every review thread to be
-        # resolved; review bots comment on the generated changelog, so their
-        # threads are resolved and listed in the run summary. A thread opened by
-        # a person stops the merge.
+        # run failed to merge. It merges only a release pull request built on the
+        # commit CI tested, and only while that commit is still the tip of main;
+        # --match-head-commit refuses a pull request that changed meanwhile.
+        # The org ruleset requires every review thread to be resolved; review
+        # bots comment on the generated changelog, so threads written only by
+        # bots are resolved and listed in the run summary. A thread with any
+        # comment from a person stops the merge.
         run: |
           owner="${REPO%/*}"
           name="${REPO#*/}"
           for pr in $(gh pr list --repo "$REPO" --label "autorelease: pending" --state open --json number --jq '.[].number'); do
+            head=$(gh api "repos/$REPO/pulls/$pr" --jq .head.sha)
+            base=$(gh api "repos/$REPO/commits/$head" --jq '.parents[0].sha')
+            if [ "$base" != "$TESTED" ]; then
+              echo "Release pull request #$pr is built on $base, not the tested $TESTED; not merged." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             gh api graphql -F owner="$owner" -F name="$name" -F pr="$pr" -f query="$THREADS_QUERY" --jq '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not)
-                | [.id, .comments.nodes[0].author.__typename, .comments.nodes[0].author.login, (.comments.nodes[0].body | split("\n")[0] | .[0:200])] | @tsv' > threads.tsv
+                | [.id, ([.comments.nodes[].author.__typename] | if all(. == "Bot") then "Bot" else "Person" end), .comments.nodes[0].author.login, (.comments.nodes[0].body | split("\n")[0] | .[0:200])] | @tsv' > threads.tsv
             if awk -F '\t' '$2 != "Bot"' threads.tsv | grep -q .; then
-              echo "Release pull request #$pr has an unresolved thread from a person; not merged." >> "$GITHUB_STEP_SUMMARY"
+              echo "Release pull request #$pr has an unresolved thread with a comment from a person; not merged." >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
             while IFS=$'\t' read -r thread _ login first; do
               echo "- #$pr: resolved $login thread: $first" >> "$GITHUB_STEP_SUMMARY"
               gh api graphql -F thread="$thread" -f query="$RESOLVE_MUTATION" > /dev/null
             done < threads.tsv
-            gh pr merge "$pr" --repo "$REPO" --squash || { sleep 20; gh pr merge "$pr" --repo "$REPO" --squash; }
+            if [ "$(gh api "repos/$REPO/commits/main" --jq .sha)" != "$TESTED" ]; then
+              echo "main moved past the tested $TESTED; #$pr waits for the next CI run." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            gh pr merge "$pr" --repo "$REPO" --squash --match-head-commit "$head" || { sleep 20; gh pr merge "$pr" --repo "$REPO" --squash --match-head-commit "$head"; }
             echo "Merged release pull request #$pr." >> "$GITHUB_STEP_SUMMARY"
           done
 

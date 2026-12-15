@@ -13,11 +13,12 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   build-test:
     runs-on: ${{ matrix.os }}
+    outputs:
+      omp-tag: ${{ steps.omp.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
@@ -66,11 +67,20 @@ jobs:
           npm run test:e2e
         env:
           OMP_BIN: ${{ runner.temp }}/omp-linux-x64
+
+  # Only this job can write issues; the test jobs, which run repository code and
+  # the downloaded OMP, keep a read-only token.
+  report-daily-failure:
+    needs: build-test
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
       - name: Open or update an issue when the daily run fails
-        if: failure() && github.event_name == 'schedule' && matrix.os == 'ubuntu-latest'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.omp.outputs.tag }}
+          TAG: ${{ needs.build-test.outputs.omp-tag }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title="CI fails on the latest OMP"
