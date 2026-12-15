@@ -1,9 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import {
+  afterLimitMessage,
   classifyQuery,
+  DEFAULT_BLOCK_MIN_WORDS,
   DEFAULT_MIN_WORDS,
   DEFAULT_RATIO_THRESHOLD,
+  noteMessage,
   teachingMessage,
   type ToolProfile,
 } from "./classify.js";
@@ -14,7 +17,9 @@ import { appendDecision } from "./log.js";
  *
  * Runs on `tool_call`, before the tool executes. A query that is a keyword
  * list (or, on Exa, carries a search operator) is stopped with a message that
- * shows how to write it as a sentence for that tool. Everything else passes.
+ * shows how to write it as a sentence for that tool. A query that is only
+ * partly a keyword list runs, and the agent gets a note with its result on how
+ * to write the next one, at most once per cooldown. Everything else passes.
  * The check is deterministic: no judge model, no network, no timeout.
  */
 
@@ -33,11 +38,19 @@ const BATCH_WINDOW_MS = 3000;
 const MAX_TRACKED_AGENTS = 500;
 /** Longest query text written to the decision log; the rest is counted, not stored. */
 const MAX_LOGGED_QUERY_CHARS = 2000;
+/** An agent gets a note about a partly-keyword query at most once in this long. */
+const DEFAULT_NOTE_COOLDOWN_MS = 10 * 60 * 1000;
 
 export interface SearchGuardConfig {
   enabled: boolean;
   ratioThreshold: number;
   minWords: number;
+  /** A keyword list shorter than this gets a note instead of being stopped. */
+  blockMinWords: number;
+  /** Whether a query that runs but is partly a keyword list gets a note. */
+  notes: boolean;
+  /** Shortest time between two notes to the same agent. 0 sends one every time. */
+  noteCooldownMs: number;
   tools: Readonly<Record<string, ToolProfile>>;
 }
 
@@ -45,6 +58,9 @@ export const DEFAULT_CONFIG: SearchGuardConfig = {
   enabled: true,
   ratioThreshold: DEFAULT_RATIO_THRESHOLD,
   minWords: DEFAULT_MIN_WORDS,
+  blockMinWords: DEFAULT_BLOCK_MIN_WORDS,
+  notes: true,
+  noteCooldownMs: DEFAULT_NOTE_COOLDOWN_MS,
   tools: DEFAULT_TOOLS,
 };
 
@@ -61,7 +77,7 @@ interface ExtensionAPI {
     handler: (
       event: { toolName: string; input: Record<string, unknown> },
       ctx: ExtensionContext,
-    ) => Promise<{ block?: boolean; reason?: string } | undefined>,
+    ) => Promise<{ block?: boolean; reason?: string; additionalContext?: string } | undefined>,
   ): void;
 }
 
@@ -71,7 +87,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function parseConfig(value: unknown): SearchGuardConfig {
   if (!isRecord(value)) return DEFAULT_CONFIG;
-  const { enabled, ratioThreshold, minWords, tools } = value;
+  const { enabled, ratioThreshold, minWords, blockMinWords, notes, noteCooldownMs, tools } = value;
   const merged: Record<string, ToolProfile> = { ...DEFAULT_TOOLS };
   if (isRecord(tools)) {
     for (const [name, profile] of Object.entries(tools)) {
@@ -90,6 +106,15 @@ export function parseConfig(value: unknown): SearchGuardConfig {
       typeof minWords === "number" && Number.isInteger(minWords) && minWords >= 1 && minWords <= 50
         ? minWords
         : DEFAULT_CONFIG.minWords,
+    blockMinWords:
+      typeof blockMinWords === "number" && Number.isInteger(blockMinWords) && blockMinWords >= 1 && blockMinWords <= 50
+        ? blockMinWords
+        : DEFAULT_CONFIG.blockMinWords,
+    notes: typeof notes === "boolean" ? notes : DEFAULT_CONFIG.notes,
+    noteCooldownMs:
+      typeof noteCooldownMs === "number" && Number.isFinite(noteCooldownMs) && noteCooldownMs >= 0
+        ? noteCooldownMs
+        : DEFAULT_CONFIG.noteCooldownMs,
     tools: merged,
   };
 }
@@ -135,6 +160,16 @@ function register(pi: ExtensionAPI, options: GuardOptions): void {
   const log = options.log ?? ((entry: Record<string, unknown>) => void appendDecision(agentDir, entry));
   const now = options.now ?? (() => Date.now());
   const strikes = new Map<string, Strikes>();
+  /** When each agent last got a note or a block message. */
+  const taught = new Map<string, number>();
+  const markTaught = (agentKey: string, at: number): void => {
+    taught.delete(agentKey);
+    if (taught.size >= MAX_TRACKED_AGENTS) {
+      const oldest = taught.keys().next().value;
+      if (oldest !== undefined) taught.delete(oldest);
+    }
+    taught.set(agentKey, at);
+  };
   pi.setLabel?.("Search guard");
 
   pi.on("tool_call", async (event, ctx) => {
@@ -160,7 +195,11 @@ function register(pi: ExtensionAPI, options: GuardOptions): void {
       agent = { kind: "", name: "", id: "" };
     }
 
-    const result = classifyQuery(profile, query, { ratioThreshold: cfg.ratioThreshold, minWords: cfg.minWords });
+    const result = classifyQuery(profile, query, {
+      ratioThreshold: cfg.ratioThreshold,
+      minWords: cfg.minWords,
+      blockMinWords: cfg.blockMinWords,
+    });
     const base = {
       sessionId,
       agent,
@@ -169,6 +208,7 @@ function register(pi: ExtensionAPI, options: GuardOptions): void {
       class: result.class,
       ratio: result.ratio,
       words: result.words,
+      ...(result.note ? { note: result.note } : {}),
       ...(result.operators.length ? { operators: result.operators } : {}),
       // Only the query text is logged, never other arguments (on the empty
       // path, their names only).
@@ -183,8 +223,22 @@ function register(pi: ExtensionAPI, options: GuardOptions): void {
 
     if (!wouldBlock) {
       strikes.delete(agentKey);
-      log({ ...base, decision: "allow" });
-      return;
+      if (result.class !== "borderline" || !cfg.notes) {
+        log({ ...base, decision: "allow" });
+        return;
+      }
+      // Partly a keyword list: the call runs, and the agent is told how to
+      // write the next one. The cooldown keeps a burst of searches, or an agent
+      // that was just stopped, from getting the same advice over and over.
+      const at = now();
+      const last = taught.get(agentKey);
+      if (last !== undefined && at - last < cfg.noteCooldownMs) {
+        log({ ...base, decision: "allow", noteSkipped: "cooldown" });
+        return;
+      }
+      markTaught(agentKey, at);
+      log({ ...base, decision: "allow_with_note" });
+      return { additionalContext: noteMessage(event.toolName, profile, query, result) };
     }
 
     // An empty query can never run usefully, so it is always stopped. It is
@@ -201,10 +255,16 @@ function register(pi: ExtensionAPI, options: GuardOptions): void {
     if (state !== undefined) {
       const passing = state.passUntil !== undefined && at <= state.passUntil;
       if (passing || (!sameBatch && state.count >= MAX_CONSECUTIVE_BLOCKS)) {
-        // The whole parallel batch passes, not only its first call.
+        // The whole parallel batch passes, not only its first call. The first
+        // call carries a note saying why it ran and what to do next time. This
+        // note is not held back by the cooldown: it says something the two stop
+        // messages did not (that the query ran although it was still wrong), and
+        // without it the agent learns only that a third try gets through.
         if (!passing) strikes.set(agentKey, { count: 0, batchStartAt: 0, passUntil: at + BATCH_WINDOW_MS });
         log({ ...base, decision: "allow_after_teach" });
-        return;
+        if (passing || !cfg.notes) return;
+        markTaught(agentKey, at);
+        return { additionalContext: afterLimitMessage(event.toolName, profile, result) };
       }
     }
     // The window is anchored to the batch's first block. Refreshing it on every
@@ -219,6 +279,8 @@ function register(pi: ExtensionAPI, options: GuardOptions): void {
       if (oldest !== undefined) strikes.delete(oldest);
     }
     strikes.set(agentKey, next);
+    // A block message teaches the same thing as a note, so it starts the cooldown too.
+    markTaught(agentKey, at);
     log({ ...base, decision: "block", reason: result.class });
     return { block: true, reason: teachingMessage(event.toolName, profile, query, result) };
   });

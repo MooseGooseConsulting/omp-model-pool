@@ -72,8 +72,11 @@ test("an agent is stopped at most twice in a row; a parallel batch counts once",
   // Round two: stopped again, second strike.
   for (let i = 0; i < 3; i++) assert.equal((await call(tool, { query: SOUP })).block, true);
   clock.now += 10_000;
-  // Round three: the whole batch runs.
-  for (let i = 0; i < 3; i++) assert.equal(await call(tool, { query: SOUP }), undefined);
+  // Round three: the whole batch runs, and its first call says why.
+  const first = await call(tool, { query: SOUP });
+  assert.equal(first.block, undefined);
+  assert.match(first.additionalContext, /already been stopped twice/);
+  for (let i = 0; i < 2; i++) assert.equal(await call(tool, { query: SOUP }), undefined);
   assert.deepEqual(decisions.slice(6).map(entry => entry.decision), ["allow_after_teach", "allow_after_teach", "allow_after_teach"]);
   clock.now += 10_000;
   // The count starts over afterwards.
@@ -116,7 +119,11 @@ test("a host without session or agent details still gets the check", async () =>
 
 test("config: disabled, thresholds, added and removed tools", async () => {
   assert.deepEqual(parseConfig(undefined), DEFAULT_CONFIG);
-  assert.deepEqual(parseConfig({ ratioThreshold: 5, minWords: 0, enabled: "yes" }), DEFAULT_CONFIG);
+  assert.deepEqual(parseConfig({ ratioThreshold: 5, minWords: 0, enabled: "yes", blockMinWords: 0, notes: "no", noteCooldownMs: -1 }), DEFAULT_CONFIG);
+  assert.deepEqual(
+    (({ blockMinWords, notes, noteCooldownMs }) => ({ blockMinWords, notes, noteCooldownMs }))(parseConfig({ blockMinWords: 4, notes: false, noteCooldownMs: 0 })),
+    { blockMinWords: 4, notes: false, noteCooldownMs: 0 },
+  );
   const custom = parseConfig({ ratioThreshold: 0.2, minWords: 3, tools: { mcp__custom_search: "exa", mcp__tavily_search: false, mcp__bad: "nope" } });
   assert.equal(custom.ratioThreshold, 0.2);
   assert.equal(custom.minWords, 3);
@@ -166,7 +173,7 @@ test("an empty query neither counts as a strike nor ends a batch that is being l
   }
   // Third batch: the limit is reached, so the batch runs. An empty call in the middle is stopped on its own.
   clock.now = 20_000;
-  assert.equal(await call("mcp__firecrawl_search", { query: SOUP }), undefined);
+  assert.equal((await call("mcp__firecrawl_search", { query: SOUP })).block, undefined);
   assert.equal((await call("mcp__firecrawl_search", { query: "" })).block, true);
   clock.now = 20_500;
   assert.equal(await call("mcp__firecrawl_search", { query: SOUP }), undefined, "the rest of the batch still runs");
@@ -189,4 +196,75 @@ test("a very long query is logged in part, with its full length", async () => {
   assert.equal(decisions[0].query.length, 2000);
   assert.equal(decisions[0].queryChars, long.length);
   assert.equal(decisions[0].class, "semantic", "the whole query is classified, not the logged part");
+});
+
+const HALF = "ROS 2 MCP server with built-in web UI visualization for AI agents controlling real robots 2026";
+
+test("a partly-keyword query runs and the agent gets a note, at most once per cooldown", async () => {
+  const { call, decisions, clock } = load();
+  const tool = "mcp__exa_web_search_exa";
+  const noted = await call(tool, { query: HALF });
+  assert.equal(noted.block, undefined, "the call is not stopped");
+  assert.match(noted.additionalContext, /^Search guard note on mcp__exa_web_search_exa: the call ran/);
+  assert.ok(noted.additionalContext.includes(`Your query: "${HALF}"`));
+  // Inside the cooldown the same kind of query runs with nothing attached.
+  clock.now += 60_000;
+  assert.equal(await call(tool, { query: HALF }), undefined);
+  // Another agent has its own cooldown.
+  const other = { agent: { kind: "sub", name: "scout", id: "Scout1" }, sessionManager: { getSessionId: () => "session-1" } };
+  assert.match((await call(tool, { query: HALF }, other)).additionalContext, /Search guard note/);
+  // After the cooldown the note comes again.
+  clock.now += 10 * 60_000;
+  assert.match((await call(tool, { query: HALF })).additionalContext, /Search guard note/);
+  assert.deepEqual(decisions.map(entry => [entry.decision, entry.note, entry.noteSkipped]), [
+    ["allow_with_note", "few_connecting_words", undefined],
+    ["allow", "few_connecting_words", "cooldown"],
+    ["allow_with_note", "few_connecting_words", undefined],
+    ["allow_with_note", "few_connecting_words", undefined],
+  ]);
+});
+
+test("a short keyword string gets the note instead of a stop, and a stop starts the cooldown", async () => {
+  const { call, decisions, clock } = load();
+  const short = await call("mcp__firecrawl_search", { query: "agent-first robotics cockpit launched 2026" });
+  assert.equal(short.block, undefined);
+  assert.match(short.additionalContext, /exact lookup/);
+
+  const fresh = load();
+  assert.equal((await fresh.call("mcp__firecrawl_search", { query: SOUP })).block, true);
+  fresh.clock.now += 30_000;
+  // The stop already explained how to write a query; a note seconds later would repeat it.
+  assert.equal(await fresh.call("mcp__firecrawl_search", { query: HALF }), undefined);
+  assert.equal(fresh.decisions[1].noteSkipped, "cooldown");
+  assert.equal(decisions.length, 1);
+  assert.equal(clock.now, 0);
+});
+
+test("an operator let through after the block limit is named as an operator", async () => {
+  const { call, clock } = load();
+  const query = "robot dashboards for AI agents site:github.com";
+  for (const at of [0, 10_000]) {
+    clock.now = at;
+    assert.equal((await call("mcp__exa_web_search_exa", { query })).block, true);
+  }
+  clock.now = 20_000;
+  const passed = await call("mcp__exa_web_search_exa", { query });
+  assert.match(passed.additionalContext, /search operator `site:github\.com`/);
+  assert.doesNotMatch(passed.additionalContext, /keyword-list/);
+});
+
+test("notes can be turned off or sent every time", async () => {
+  const off = load({ config: { ...DEFAULT_CONFIG, notes: false } });
+  assert.equal(await off.call("mcp__exa_web_search_exa", { query: HALF }), undefined);
+  assert.equal(off.decisions[0].decision, "allow");
+  // With notes off the call after the block limit runs silently, as before.
+  for (const at of [10_000, 20_000]) {
+    off.clock.now = at;
+    assert.equal((await off.call("mcp__exa_web_search_exa", { query: SOUP })).block, true);
+  }
+  off.clock.now = 30_000;
+  assert.equal(await off.call("mcp__exa_web_search_exa", { query: SOUP }), undefined);
+
+  const always = load({ config: { ...DEFAULT_CONFIG, noteCooldownMs: 0 } });
+  for (let i = 0; i < 3; i++) assert.match((await always.call("mcp__tavily_search", { query: HALF })).additionalContext, /Search guard note/);
 });
