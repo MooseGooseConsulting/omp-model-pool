@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: version-bump-${{ github.event.pull_request.number }}
@@ -28,6 +29,10 @@ jobs:
     # A fork's token cannot push to its branch; bump those by hand.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        # bash -eo pipefail: a failed bump fails the check even through tee.
+        shell: bash
     steps:
       - name: Checkout the pull request branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,6 +54,7 @@ jobs:
         env:
           PR: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           git add -A packages package-lock.json
           if git diff --cached --quiet; then
@@ -59,3 +65,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "chore(release): versions for #$PR"
           git push origin "HEAD:refs/heads/$HEAD_REF"
+          # A push with this workflow's token starts no workflow, so start CI on
+          # the bumped commit; its checks then show on the pull request's head.
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$HEAD_REF"

@@ -7,11 +7,15 @@
 // commit message) and from the versions on the base branch, never from the
 // branch's earlier bump, so running it again after new commits, a rebase or a
 // title edit gives the same result:
-//   - a package whose files changed gets base version + bump;
-//   - a package that did not change keeps its base version, changelog and lock
-//     entry (an earlier bump is undone);
-//   - a package that does not exist on the base keeps the version it was
-//     added with (its first release).
+//   - a package whose files the branch changed (measured from where it left
+//     main) gets main's version + the bump, and one changelog line;
+//   - a package it did not change keeps main's version, and a section this
+//     script added earlier for the same pull request is removed;
+//   - a version raised by hand (with no section of ours) is kept;
+//   - a package that does not exist on main keeps the version it was added
+//     with (its first release).
+// Other edits to a changelog are left alone, and a section keeps the date it
+// was first written on.
 //
 // Usage: node scripts/release/bump.mjs --base <git ref> --title <pr title> [--pr <number>] [--date YYYY-MM-DD]
 // Exits 2 when the title is not a conventional commit header.
@@ -47,11 +51,37 @@ export function nextVersion(version, kind) {
   return version;
 }
 
-/** The base changelog with one new section on top. */
-export function changelogWith(baseChangelog, version, date, line) {
+/** One new section on top of a changelog. */
+export function changelogWith(changelog, version, date, line) {
   const header = "# Changelog\n";
-  const body = baseChangelog.startsWith(header) ? baseChangelog.slice(header.length).replace(/^\n+/, "") : baseChangelog;
+  const body = changelog.startsWith(header) ? changelog.slice(header.length).replace(/^\n+/, "") : changelog;
   return `${header}\n## ${version} (${date})\n\n* ${line}\n\n${body}`.replace(/\n+$/, "\n");
+}
+
+/**
+ * Remove the sections this script added for one pull request from the top of
+ * a changelog: "## X.Y.Z (date)" with a single "* … (#pr)" line. Returns the
+ * changelog without them and the version and date of the first one removed.
+ */
+export function withoutBotSections(changelog, pr) {
+  const header = "# Changelog\n";
+  if (!pr || !changelog.startsWith(header)) return { changelog, removed: null };
+  let rest = changelog.slice(header.length).replace(/^\n+/, "");
+  const section = new RegExp(`^## (\\d+\\.\\d+\\.\\d+) \\((\\d{4}-\\d{2}-\\d{2})\\)\\n\\n\\* [^\\n]* \\(#${pr}\\)\\n+`);
+  let removed = null;
+  for (let m = section.exec(rest); m; m = section.exec(rest)) {
+    removed ??= { version: m[1], date: m[2] };
+    rest = rest.slice(m[0].length);
+  }
+  return { changelog: `${header}\n${rest}`.replace(/\n+$/, "\n"), removed };
+}
+
+/** Compare two MAJOR.MINOR.PATCH versions. */
+export function compareVersions(a, b) {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  return 0;
 }
 
 /** The changelog section for one version, for release notes. */
@@ -110,36 +140,48 @@ function main() {
     process.exit(2);
   }
   const base = opts.base;
-  const date = opts.date ?? new Date().toISOString().slice(0, 10);
-  const changed = git("diff", "--name-only", `${base}...HEAD`).split("\n").filter(Boolean);
+  // What the branch changed is measured from where it left main; the version
+  // it bumps from is main's current one, the latest release.
+  const forkPoint = git("merge-base", base, "HEAD").trim();
+  const today = opts.date ?? new Date().toISOString().slice(0, 10);
+  const changed = git("diff", "--name-only", `${forkPoint}..HEAD`).split("\n").filter(Boolean);
   const results = [];
   let lockText = readFileSync("package-lock.json", "utf8");
-  const baseLock = atBase(base, "package-lock.json");
 
   for (const name of readdirSync("packages")) {
     const dir = `packages/${name}`;
     const pkgPath = `${dir}/package.json`;
     if (!existsSync(pkgPath)) continue;
-    const basePkg = atBase(base, pkgPath);
-    if (basePkg === null) { results.push(`${dir}: new package, keeps its version`); continue; }
+    const mainPkg = atBase(base, pkgPath);
+    if (mainPkg === null) { results.push(`${dir}: new package, keeps its version`); continue; }
+    const forkPkg = atBase(forkPoint, pkgPath) ?? mainPkg;
     const headPkg = readFileSync(pkgPath, "utf8");
-    const touched = changed.some((f) => f.startsWith(`${dir}/`) && f !== `${dir}/CHANGELOG.md` && f !== pkgPath)
-      || !samePackageExceptVersion(basePkg, headPkg);
-    const baseVersion = JSON.parse(basePkg).version;
+    const changelogPath = `${dir}/CHANGELOG.md`;
+    const headChangelog = existsSync(changelogPath) ? readFileSync(changelogPath, "utf8") : null;
+    const { changelog: cleanChangelog, removed } = headChangelog === null
+      ? { changelog: null, removed: null }
+      : withoutBotSections(headChangelog, opts.pr);
+
+    const baseVersion = JSON.parse(mainPkg).version;
+    const headVersion = JSON.parse(headPkg).version;
+    // A version raised by hand (no section of ours for it) is kept as it is.
+    if (compareVersions(headVersion, baseVersion) > 0 && removed === null) {
+      lockText = lockWithVersion(lockText, dir, headVersion);
+      results.push(`${dir}: ${headVersion} set by hand, kept`);
+      continue;
+    }
+    const touched = changed.some((f) => f.startsWith(`${dir}/`) && f !== changelogPath && f !== pkgPath)
+      || !samePackageExceptVersion(forkPkg, headPkg);
     const kind = touched ? bumpKind(parsed, baseVersion) : null;
     const target = nextVersion(baseVersion, kind);
-    const changelogPath = `${dir}/CHANGELOG.md`;
-    const baseChangelog = atBase(base, changelogPath) ?? "# Changelog\n";
 
     writeFileSync(pkgPath, withVersion(headPkg, target));
-    if (kind) {
+    if (cleanChangelog !== null) {
+      const date = removed?.version === target ? removed.date : today;
       const line = `${opts.title.trim()}${opts.pr ? ` (#${opts.pr})` : ""}`;
-      writeFileSync(changelogPath, changelogWith(baseChangelog, target, date, line));
-    } else if (existsSync(changelogPath) || baseChangelog !== "# Changelog\n") {
-      writeFileSync(changelogPath, baseChangelog);
+      writeFileSync(changelogPath, kind ? changelogWith(cleanChangelog, target, date, line) : cleanChangelog);
     }
-    const baseLockVersion = baseLock ? JSON.parse(baseLock).packages?.[dir]?.version : undefined;
-    lockText = lockWithVersion(lockText, dir, kind ? target : (baseLockVersion ?? target));
+    lockText = lockWithVersion(lockText, dir, target);
     results.push(`${dir}: ${kind ? `${baseVersion} -> ${target} (${kind})` : `stays ${baseVersion}`}`);
   }
   writeFileSync("package-lock.json", lockText);

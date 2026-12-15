@@ -58,28 +58,33 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.gate.outputs.tip }}
+          fetch-depth: 0
           persist-credentials: false
 
+      # Every version newer than a package's latest tag is tagged at the commit
+      # that introduced it, the merge machines installed it from, so a version
+      # that main moved past before its CI finished is still recorded.
       - name: Tag and publish each new version
         if: steps.gate.outputs.go == 'true'
-        env:
-          TIP: ${{ steps.gate.outputs.tip }}
         run: |
+          newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
           for pkg in packages/*/package.json; do
             dir=$(dirname "$pkg")
             name=$(jq -r .name "$pkg")
-            version=$(jq -r .version "$pkg")
-            tag="$name-v$version"
-            if gh api "repos/$REPO/git/ref/tags/$tag" > /dev/null 2>&1; then
-              continue
-            fi
-            node --input-type=module -e "
-              import { readFileSync, existsSync } from 'node:fs';
-              import { changelogSection } from './scripts/release/bump.mjs';
-              const file = process.argv[1] + '/CHANGELOG.md';
-              const notes = existsSync(file) ? changelogSection(readFileSync(file, 'utf8'), process.argv[2]) : '';
-              process.stdout.write(notes || 'First release.');
-            " "$dir" "$version" > notes.md
-            gh release create "$tag" --repo "$REPO" --target "$TIP" --title "$name: v$version" --notes-file notes.md
-            echo "- Released $tag" >> "$GITHUB_STEP_SUMMARY"
+            latest=$(git tag -l "$name-v*" | sed "s/^$name-v//" | sort -V | tail -1)
+            for commit in $(git log --reverse --format=%H -- "$pkg"); do
+              version=$(git show "$commit:$pkg" | jq -r .version)
+              tag="$name-v$version"
+              if [ -n "$latest" ] && ! newer "$version" "$latest"; then continue; fi
+              if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then continue; fi
+              git show "$commit:$dir/CHANGELOG.md" > changelog.md 2> /dev/null || : > changelog.md
+              node --input-type=module -e "
+                import { readFileSync } from 'node:fs';
+                import { changelogSection } from './scripts/release/bump.mjs';
+                process.stdout.write(changelogSection(readFileSync('changelog.md', 'utf8'), process.argv[1]) || 'First release.');
+              " "$version" > notes.md
+              gh release create "$tag" --repo "$REPO" --target "$commit" --title "$name: v$version" --notes-file notes.md
+              git tag "$tag" "$commit"
+              echo "- Released $tag at ${commit:0:7}" >> "$GITHUB_STEP_SUMMARY"
+            done
           done

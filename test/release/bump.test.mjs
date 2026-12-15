@@ -117,3 +117,41 @@ test("script: a new package keeps its version, and a bad title exits 2", () => {
   assert.equal(version(dir, "c"), "0.1.0");
   assert.throws(() => bump(dir, "Add c"), (e) => e.status === 2);
 });
+
+function bumpOn(dir, title, date) {
+  return execFileSync("node", [SCRIPT, "--base", "main", "--title", title, "--pr", "7", "--date", date], { cwd: dir, encoding: "utf8" });
+}
+
+test("script: a package changed on main after the branch left it is not bumped", () => {
+  const { dir, run } = repo();
+  run("checkout", "-q", "main");
+  writeFileSync(path.join(dir, "packages", "b", "package.json"), `{\n  "name": "omp-b",\n  "version": "0.3.0",\n  "devDependencies": { "x": "1" }\n}\n`);
+  run("commit", "-qam", "renovate on main");
+  run("checkout", "-q", "work");
+  writeFileSync(path.join(dir, "packages", "a", "src", "index.ts"), "export const x = 1;\n");
+  run("commit", "-qam", "change a");
+  bump(dir, "feat(a): add x");
+  assert.equal(version(dir, "a"), "0.4.0");
+  assert.equal(version(dir, "b"), "0.3.0");
+});
+
+test("script: a version raised by hand is kept, and other changelog edits survive", () => {
+  const { dir, run } = repo();
+  writeFileSync(path.join(dir, "packages", "a", "package.json"), `{\n  "name": "omp-a",\n  "version": "1.0.0"\n}\n`);
+  writeFileSync(path.join(dir, "packages", "a", "src", "index.ts"), "export const x = 1;\n");
+  writeFileSync(path.join(dir, "packages", "b", "CHANGELOG.md"), "# Changelog\n\n## 0.3.0 (2026-12-15)\n\n* old, corrected\n");
+  run("commit", "-qam", "1.0 and a changelog fix");
+  bump(dir, "feat(a)!: stable");
+  assert.equal(version(dir, "a"), "1.0.0");
+  assert.equal(readFileSync(path.join(dir, "packages", "b", "CHANGELOG.md"), "utf8"), "# Changelog\n\n## 0.3.0 (2026-12-15)\n\n* old, corrected\n");
+});
+
+test("script: a rerun on a later day keeps the section's date", () => {
+  const { dir, run } = repo();
+  writeFileSync(path.join(dir, "packages", "a", "src", "index.ts"), "export const x = 1;\n");
+  run("commit", "-qam", "change a");
+  bumpOn(dir, "feat(a): add x", "2026-12-16");
+  run("commit", "-qam", "bump");
+  bumpOn(dir, "feat(a): add x", "2026-12-20");
+  assert.equal(run("status", "--porcelain"), "");
+});

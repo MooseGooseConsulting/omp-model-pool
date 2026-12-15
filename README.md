@@ -80,25 +80,30 @@ One pull request is one release. There is no separate release pull request.
    `feat` is a minor release, `fix` and `perf` a patch release, and a breaking
    change (`feat!:`) a minor release while the version is below 1.0. `docs`,
    `chore`, `ci`, `test` and `refactor` release nothing.
-2. **The Version bump workflow adds the bump to the pull request.** It commits
-   the new `package.json` version, the `package-lock.json` entry and a
-   `CHANGELOG.md` line for each package the pull request changes, computed
-   from the versions on `main`. It runs again on every push and title edit,
-   so the bump always matches the title; a title that is not a conventional
-   commit fails the check. A new package keeps the version it is added with.
-3. **Merge the pull request.** That is the release: machines with
-   `marketplace.autoUpdate auto` install a plugin when its version on `main`
-   goes up.
+2. **The Version bump workflow adds the bump to the pull request.** For each
+   package the branch changes (measured from where it left `main`), it commits
+   the new `package.json` version, the `package-lock.json` entry and one
+   `CHANGELOG.md` line, bumped from the version on `main`. It runs again on
+   every push and title edit, so the bump always matches the title, and it
+   starts CI on the bumped commit so the checks show on the pull request.
+   A title that is not a conventional commit fails the check. A new package
+   keeps the version it is added with, and a version raised by hand (for
+   example to 1.0.0) is kept.
+3. **Wait for the Version bump check and CI, then merge.** The merge is the
+   release: machines with `marketplace.autoUpdate auto` install a plugin when
+   its version on `main` goes up. A pull request merged before the bump
+   commit lands ships without a version change.
 4. **After CI passes on `main`, the Release workflow tags each new version**
-   and publishes a GitHub release with its changelog section, for example
-   `omp-skill-hints-v0.4.0`. Nothing is published to npm.
+   at the merge that introduced it and publishes a GitHub release with its
+   changelog section, for example `omp-skill-hints-v0.4.0`. A version that
+   `main` moved past before its CI finished is tagged too. Nothing is
+   published to npm.
 
-The bump commit comes from the workflow's token, which does not start CI, so
-the pull request's checks show the commit before it; the bump changes only
-versions and changelogs. Two open pull requests that change the same package
-both bump from the same version: after the first merges, rebase the second
-onto `main`, take `main`'s side of the version lines, and push; the workflow
-works the bump out again. A pull request from a fork is not bumped
+Two open pull requests that change the same package both bump from the same
+version and conflict in its `CHANGELOG.md`. After the first merges, rebase the
+second onto `main`, take `main`'s side of the conflict, and push; the workflow
+works the bump out again. A branch made before this workflow existed has no
+`scripts/release/bump.mjs`; rebase it onto `main` first. A pull request from a fork is not bumped
 automatically; bump it with
 `node scripts/release/bump.mjs --base origin/main --title "<title>" --pr <number>`.
 
