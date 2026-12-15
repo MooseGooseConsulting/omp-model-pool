@@ -88,7 +88,8 @@ One pull request is one release. There is no separate release pull request.
    starts CI on the bumped commit so the checks show on the pull request.
    A title that is not a conventional commit fails the check. A new package
    keeps the version it is added with, and a version raised by hand (for
-   example to 1.0.0) is kept.
+   example to 1.0.0) is kept, even after the workflow has bumped the pull
+   request.
 3. **Wait for the Version bump check and CI, then merge.** The merge is the
    release: machines with `marketplace.autoUpdate auto` install a plugin when
    its version on `main` goes up. A pull request merged before the bump

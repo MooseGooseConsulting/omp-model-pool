@@ -73,7 +73,8 @@ jobs:
             name=$(jq -r .name "$pkg")
             latest=$(git tag -l "$name-v*" | sed "s/^$name-v//" | sort -V | tail -1)
             for commit in $(git log --reverse --format=%H -- "$pkg"); do
-              version=$(git show "$commit:$pkg" | jq -r .version)
+              version=$(git show "$commit:$pkg" 2> /dev/null | jq -r '.version // empty' || true)
+              [ -n "$version" ] || continue
               tag="$name-v$version"
               if [ -n "$latest" ] && ! newer "$version" "$latest"; then continue; fi
               if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then continue; fi

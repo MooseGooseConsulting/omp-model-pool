@@ -155,3 +155,33 @@ test("script: a rerun on a later day keeps the section's date", () => {
   bumpOn(dir, "feat(a): add x", "2026-12-20");
   assert.equal(run("status", "--porcelain"), "");
 });
+
+test("script: a package without a changelog gets one, and its bump can be undone", () => {
+  const { dir, run } = repo();
+  run("rm", "-q", "packages/a/CHANGELOG.md");
+  run("commit", "-qm", "no changelog");
+  run("checkout", "-q", "main");
+  run("merge", "-q", "--ff-only", "work");
+  run("checkout", "-q", "work");
+  writeFileSync(path.join(dir, "packages", "a", "src", "index.ts"), "export const x = 1;\n");
+  run("commit", "-qam", "change a");
+  bump(dir, "feat(a): add x");
+  assert.equal(version(dir, "a"), "0.4.0");
+  run("add", "-A");
+  run("commit", "-qm", "bump");
+  bump(dir, "docs(a): add x");
+  assert.equal(version(dir, "a"), "0.3.0");
+});
+
+test("script: a version raised by hand after the bot's bump is kept", () => {
+  const { dir, run } = repo();
+  writeFileSync(path.join(dir, "packages", "a", "src", "index.ts"), "export const x = 1;\n");
+  run("commit", "-qam", "change a");
+  bump(dir, "feat(a): add x");
+  run("commit", "-qam", "bump");
+  writeFileSync(path.join(dir, "packages", "a", "package.json"), `{\n  "name": "omp-a",\n  "version": "1.0.0"\n}\n`);
+  run("commit", "-qam", "stable");
+  bump(dir, "feat(a)!: stable");
+  assert.equal(version(dir, "a"), "1.0.0");
+  assert.match(readFileSync(path.join(dir, "packages", "a", "CHANGELOG.md"), "utf8"), /^# Changelog\n\n## 1\.0\.0 \(2026-12-16\)\n\n\* feat\(a\)!: stable \(#7\)\n\n## 0\.3\.0/);
+});

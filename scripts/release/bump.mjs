@@ -157,32 +157,30 @@ function main() {
     const forkPkg = atBase(forkPoint, pkgPath) ?? mainPkg;
     const headPkg = readFileSync(pkgPath, "utf8");
     const changelogPath = `${dir}/CHANGELOG.md`;
-    const headChangelog = existsSync(changelogPath) ? readFileSync(changelogPath, "utf8") : null;
-    const { changelog: cleanChangelog, removed } = headChangelog === null
-      ? { changelog: null, removed: null }
-      : withoutBotSections(headChangelog, opts.pr);
+    // A package without a changelog gets one, so the next run can find the
+    // section it wrote and tell its own bump from a version set by hand.
+    const headChangelog = existsSync(changelogPath) ? readFileSync(changelogPath, "utf8") : "# Changelog\n";
+    const { changelog: cleanChangelog, removed } = withoutBotSections(headChangelog, opts.pr);
 
     const baseVersion = JSON.parse(mainPkg).version;
     const headVersion = JSON.parse(headPkg).version;
-    // A version raised by hand (no section of ours for it) is kept as it is.
-    if (compareVersions(headVersion, baseVersion) > 0 && removed === null) {
-      lockText = lockWithVersion(lockText, dir, headVersion);
-      results.push(`${dir}: ${headVersion} set by hand, kept`);
-      continue;
-    }
+    // A version raised by hand is one above main's that is not the version our
+    // own section for this pull request records; it is kept, with our line.
+    const byHand = compareVersions(headVersion, baseVersion) > 0 && headVersion !== removed?.version;
     const touched = changed.some((f) => f.startsWith(`${dir}/`) && f !== changelogPath && f !== pkgPath)
       || !samePackageExceptVersion(forkPkg, headPkg);
     const kind = touched ? bumpKind(parsed, baseVersion) : null;
-    const target = nextVersion(baseVersion, kind);
+    const target = byHand ? headVersion : nextVersion(baseVersion, kind);
+    const releases = target !== baseVersion;
 
     writeFileSync(pkgPath, withVersion(headPkg, target));
-    if (cleanChangelog !== null) {
+    if (releases || existsSync(changelogPath)) {
       const date = removed?.version === target ? removed.date : today;
       const line = `${opts.title.trim()}${opts.pr ? ` (#${opts.pr})` : ""}`;
-      writeFileSync(changelogPath, kind ? changelogWith(cleanChangelog, target, date, line) : cleanChangelog);
+      writeFileSync(changelogPath, releases ? changelogWith(cleanChangelog, target, date, line) : cleanChangelog);
     }
     lockText = lockWithVersion(lockText, dir, target);
-    results.push(`${dir}: ${kind ? `${baseVersion} -> ${target} (${kind})` : `stays ${baseVersion}`}`);
+    results.push(`${dir}: ${byHand ? `${target} set by hand, kept` : kind ? `${baseVersion} -> ${target} (${kind})` : `stays ${baseVersion}`}`);
   }
   writeFileSync("package-lock.json", lockText);
   console.log(results.join("\n"));
