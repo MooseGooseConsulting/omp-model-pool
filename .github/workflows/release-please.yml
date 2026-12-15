@@ -21,6 +21,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: read
   actions: read
 
 concurrency:
@@ -74,7 +75,9 @@ jobs:
       - name: Stop while an earlier release is untagged
         if: steps.gate.outputs.go == 'true'
         run: |
-          untagged=$(gh pr list --repo "$REPO" --state merged --label "autorelease: pending" --limit 1000 --json number --jq '[.[].number] | map("#\(.)") | join(" ")')
+          # The issues API reads labels directly; gh pr list --label goes through
+          # the search index, which still showed a just-tagged release as pending.
+          untagged=$(gh api --paginate "repos/$REPO/issues?state=closed&labels=autorelease:%20pending&per_page=100" --jq '.[] | select(.pull_request.merged_at != null) | "#\(.number)"' | tr '\n' ' ' | sed 's/ $//')
           if [ -n "$untagged" ]; then
             echo "Release pull request $untagged is merged but untagged. release-please could not read its description (a review bot may have replaced it). Restore the description, then rerun this workflow. Nothing else is released until then." >> "$GITHUB_STEP_SUMMARY"
             exit 1
@@ -174,7 +177,9 @@ jobs:
             echo "A release pull request was refused; see above." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          untagged=$(gh pr list --repo "$REPO" --state merged --label "autorelease: pending" --limit 1000 --json number --jq '[.[].number] | map("#\(.)") | join(" ")')
+          # The issues API reads labels directly; gh pr list --label goes through
+          # the search index, which still showed a just-tagged release as pending.
+          untagged=$(gh api --paginate "repos/$REPO/issues?state=closed&labels=autorelease:%20pending&per_page=100" --jq '.[] | select(.pull_request.merged_at != null) | "#\(.number)"' | tr '\n' ' ' | sed 's/ $//')
           if [ -n "$untagged" ]; then
             echo "Release pull request $untagged is merged but untagged. release-please could not read its description (a review bot may have replaced it). Restore the description, then rerun this workflow. Nothing else is released until then." >> "$GITHUB_STEP_SUMMARY"
             exit 1
