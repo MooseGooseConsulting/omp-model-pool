@@ -103,10 +103,11 @@ One pull request is one release. There is no separate release pull request.
 Two open pull requests that change the same package both bump from the same
 version and conflict in its `CHANGELOG.md`. After the first merges, rebase the
 second onto `main`, take `main`'s side of the conflict, and push; the workflow
-works the bump out again. A branch made before this workflow existed has no
-`scripts/release/bump.mjs`; rebase it onto `main` first. A pull request from a fork is not bumped
-automatically; bump it with
-`node scripts/release/bump.mjs --base origin/main --title "<title>" --pr <number>`.
+works the bump out again. The bump uses `main`'s copy of `scripts/release/bump.mjs`, never the pull
+request's, and commits only `package.json`, `CHANGELOG.md` and
+`package-lock.json`. A pull request from a fork cannot be pushed to, so its
+check fails until the bump is committed by hand:
+`node scripts/release/bump.mjs --base origin/main --title "<title>" --pr <number>`. 
 
 To roll back, revert the change in a pull request titled `fix: …`. OMP only
 moves a plugin to a higher version, so a rollback ships as a new patch release,

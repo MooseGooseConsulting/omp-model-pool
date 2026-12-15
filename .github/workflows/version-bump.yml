@@ -26,19 +26,25 @@ concurrency:
 
 jobs:
   bump:
-    # A fork's token cannot push to its branch; bump those by hand.
-    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     defaults:
       run:
         # bash -eo pipefail: a failed bump fails the check even through tee.
         shell: bash
+    env:
+      SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
     steps:
-      - name: Checkout the pull request branch
+      # The pull request's code is checked out without the token; the bump
+      # script that runs is main's copy, never the pull request's.
+      - name: Checkout the pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.ref }}
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -46,25 +52,44 @@ jobs:
       - name: Work out the versions from the title
         env:
           TITLE: ${{ github.event.pull_request.title }}
-          PR: ${{ github.event.pull_request.number }}
+          BASE_REPO: ${{ github.repository }}
         run: |
-          git fetch --no-tags origin main
-          node scripts/release/bump.mjs --base origin/main --title "$TITLE" --pr "$PR" | tee -a "$GITHUB_STEP_SUMMARY"
+          git fetch --no-tags "https://github.com/$BASE_REPO.git" main:refs/remotes/origin/main
+          if ! git show origin/main:scripts/release/bump.mjs > "$RUNNER_TEMP/bump.mjs" 2> /dev/null; then
+            # Only the pull request that adds the script meets this.
+            echo "main has no scripts/release/bump.mjs yet; nothing to check." >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          node "$RUNNER_TEMP/bump.mjs" --base origin/main --title "$TITLE" --pr "$PR" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Commit the bump to the pull request
+        if: env.skip != 'true'
         env:
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          git add -A packages package-lock.json
+          shopt -s nullglob
+          bumped=(packages/*/package.json packages/*/CHANGELOG.md package-lock.json)
+          git add -- "${bumped[@]}"
+          status=$(git status --porcelain --untracked-files=all)
+          if [ -n "$status" ] && grep -qv '^[MA] ' <<< "$status"; then
+            echo "The bump touched files other than package.json, CHANGELOG.md and package-lock.json; refusing." >> "$GITHUB_STEP_SUMMARY"
+            git status --porcelain --untracked-files=all
+            exit 1
+          fi
           if git diff --cached --quiet; then
             echo "Versions already match the title." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          if [ "$SAME_REPO" != "true" ]; then
+            echo "This pull request comes from a fork, so the workflow cannot push its bump. Run \`node scripts/release/bump.mjs --base origin/main --title \"<title>\" --pr $PR\` and push the result." >> "$GITHUB_STEP_SUMMARY"
+            git diff --cached --stat
+            exit 1
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "chore(release): versions for #$PR"
-          git push origin "HEAD:refs/heads/$HEAD_REF"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/$REPO.git" "HEAD:refs/heads/$HEAD_REF"
           # A push with this workflow's token starts no workflow, so start CI on
           # the bumped commit; its checks then show on the pull request's head.
-          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$HEAD_REF"
+          gh workflow run ci.yml --repo "$REPO" --ref "$HEAD_REF"
