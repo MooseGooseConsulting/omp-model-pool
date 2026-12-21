@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as path from "node:path";
 import test from "node:test";
-import { buildRequest, clipPrompt, createFailureTracker, formatPercent, hintMessage, invokedSkill, isValidSpanContext, leadModelOutcome, noneOptionKey, pick, servedLeadModel, shortenDescription, skillsNamedInPrompt, wellFormed } from "../dist/judge.js";
+import { buildRequest, clipPrompt, createFailureTracker, formatPercent, hintMessage, invokedSkill, isValidSpanContext, leadModelOutcome, noneOptionKey, pick, resolveSkillReference, servedLeadModel, shortenDescription, skillsNamedInPrompt, wellFormed } from "../dist/judge.js";
 
 function candidate(name, description = `Instructions for ${name}`) {
   return { name, description, filePath: `/skills/${name}/SKILL.md`, ref: `skill://${name}` };
@@ -164,4 +164,18 @@ test("clipPrompt, shortenDescription, and failure tracker enforce boundaries", (
   assert.equal(tracker.warningDue(), false);
   tracker.success();
   assert.equal(tracker.failure(), false);
+});
+
+test("resolveSkillReference picks the longest name the reference equals or starts with at a slash", () => {
+  const names = new Set(["pdf", "docs", "docs/pdf"]);
+  const lookup = candidate => names.has(candidate) ? candidate : undefined;
+  assert.deepEqual(resolveSkillReference("pdf", lookup), { name: "pdf", rest: "" });
+  assert.deepEqual(resolveSkillReference("pdf/forms.md", lookup), { name: "pdf", rest: "forms.md" });
+  assert.deepEqual(resolveSkillReference("docs/pdf", lookup), { name: "docs/pdf", rest: "" });
+  assert.deepEqual(resolveSkillReference("docs/pdf/a/b.md", lookup), { name: "docs/pdf", rest: "a/b.md" });
+  assert.deepEqual(resolveSkillReference("docs/other.md", lookup), { name: "docs", rest: "other.md" });
+  assert.deepEqual(resolveSkillReference("pdf/", lookup), { name: "pdf", rest: "" });
+  assert.equal(resolveSkillReference("pdfs", lookup), undefined);
+  assert.equal(resolveSkillReference("/pdf", lookup), undefined);
+  assert.equal(resolveSkillReference("", lookup), undefined);
 });

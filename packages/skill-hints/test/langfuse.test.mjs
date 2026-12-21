@@ -48,6 +48,9 @@ test("buildLangfuseAttributes gates payload capture and postLangfuseScore reject
   });
   assert.deepEqual(attrs["langfuse.trace.tags"], ["skill-hints", "agent:main", "hinted", "host:laptop-1"]);
   assert.equal(attrs["langfuse.observation.input"], undefined);
+  assert.equal(attrs["langfuse.trace.metadata.project"], "omp-model-pool");
+  assert.equal(attrs["langfuse.observation.metadata.cwd"], "omp-model-pool");
+  assert.equal(attrs["langfuse.session.id"], undefined, "no session id given");
 
   let called = 0;
   const zeroRejected = await postLangfuseScore(
@@ -76,4 +79,20 @@ test("buildLangfuseAttributes gates payload capture and postLangfuseScore reject
     async (url, init) => { sent = { url, init }; return { ok: true }; },
   );
   assert.equal(JSON.parse(sent.init.body).id, "skill-hints:hint_followed:00f067aa0ba902b7:research");
+});
+
+test("buildLangfuseAttributes sets the Langfuse session from a US-ASCII session id under 200 characters", () => {
+  const skill = { name: "research", description: "Gather primary sources", filePath: "/s/SKILL.md", ref: "skill://research" };
+  const build = sessionId => buildLangfuseAttributes({
+    host: "laptop-1", sessionId, agentKind: "main", agentName: "main", cwd: "/work/my-project", threshold: 0.92, contextChars: 0,
+    requestText: "x", shortlist: [skill], ranked: [], picked: [], noneP: 1, confidence: 0, capturePayload: false,
+  });
+  assert.equal(build("0198f3c2-7d1e-7b3a-9c55-0a1b2c3d4e5f")["langfuse.session.id"], "0198f3c2-7d1e-7b3a-9c55-0a1b2c3d4e5f");
+  assert.equal(build("a".repeat(199))["langfuse.session.id"], "a".repeat(199));
+  assert.equal(build("a".repeat(200))["langfuse.session.id"], undefined);
+  assert.equal(build("sesi\u00f3n")["langfuse.session.id"], undefined);
+  assert.equal(build("")["langfuse.session.id"], undefined);
+  assert.equal(build(undefined)["langfuse.session.id"], undefined);
+  assert.equal(build("s")["langfuse.trace.metadata.project"], "my-project");
+  assert.equal(build("s")["langfuse.observation.metadata.cwd"], "my-project");
 });

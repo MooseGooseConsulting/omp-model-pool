@@ -30,6 +30,8 @@ The judge evaluates one `choice` question across the shortlisted skills plus an 
 { "threshold": 0.95, "subagentThreshold": 0.9, "exclude": ["grill-me"] }
 ```
 
+**The meaning of `threshold` changed in 0.4.0.** Before, it was a yes/no score for each skill on its own (default `0.8`). Now it is the share that all skills together must reach (`1 - p(none)`), so an old value such as `0.8` that used to be strict now lets hints through on about half of ordinary prompts. The extension does not change a value you set. When `threshold` or `subagentThreshold` in your config is below `0.85`, it shows one warning when a session starts (once per OMP process) saying so and naming the defaults; remove the setting to take the defaults, or raise it.
+
 ## Scores & TUI renderer
 
 A custom TUI renderer (`skill-hint`) shows one line with the serving judge model, the hinted skill's percentage and the `none` percentage (expanded, it shows the full `provider/model`, each `skill://` reference and the descriptions) in your terminal, while keeping the agent-facing `message.content` clean and unbiased by default. Set `showScores` to `true` only if you also want the percentage included inside the text sent to the agent:
@@ -40,25 +42,25 @@ A custom TUI renderer (`skill-hint`) shows one line with the serving judge model
 
 ## Judge model
 
-By default the judge uses whatever model OMP's judge settings resolve to. Set `judgeLeadModel` to a full `provider/model` name to ask for that model first:
+A hint is only given when the judge you chose answered. The extension finds that model, the lead model, in this order: `judgeLeadModel` in the skill-hints config, else the `judge:` line under `modelRoles:` in `<agentDir>/config.yml` (normally `~/.omp/agent/config.yml`). Only that one line is read, in block style; a project's `.omp/config.yml`, flow-style `modelRoles: { ... }` and a role that points at a pool or alias are not understood, so set `judgeLeadModel` in those cases. You can also set it to ask OMP for a particular model first:
 
 ```json
 { "judgeLeadModel": "provider/model-name" }
 ```
 
-If that model does not answer and OMP falls back to another judge, the other model's answer is used, and the log records one `lead-model-substituted` entry per session naming both models. A lead model that is down therefore costs some speed, not every hint.
+If the lead model does not answer (quota, outage, timeout) OMP falls back to the next model in the `judge` role's fallback chain. That model was not tested, and a fallback can answer with confident scores that hint the wrong skill. So by default an answer from any other model is discarded: no hint is given, and the log records a `skip` entry with `reason: "judge-model-mismatch"` naming `judgeLeadModel` and `servedModel`. While the lead model is down, no hints appear. OMP can report a judge variant under its base name (`gpt-6-luna-decisions` answers as `gpt-6-luna`); an answer whose model is the configured name without its last `-suffix` counts as the lead model.
 
-To discard any answer that did not come from the lead model, also set `strictLeadModel`:
+`strictLeadModel` is `true` by default. Set it to `false` to accept an answer from a fallback model instead; the answer is used and the log records one `lead-model-substituted` entry per session naming both models:
 
 ```json
-{ "judgeLeadModel": "provider/model-name", "strictLeadModel": true }
+{ "strictLeadModel": false }
 ```
 
-In strict mode each discarded answer is logged as a `judge-model-mismatch` skip. OMP can report a judge variant under its base name (`gpt-6-luna-decisions` answers as `gpt-6-luna`); an answer whose model is the configured name without its last `-suffix` counts as the lead model. Use it only for comparing judges: while the lead model is unavailable, strict mode produces no hints at all.
+If neither `judgeLeadModel` nor a `judge` role can be found, the extension cannot tell a fallback from the lead model, so it hints as before and shows one warning at session start (once per OMP process) that the check is off; the log records `lead-model-unknown`. It does not take the first model that answers as the lead, because a session can start during an outage. Setting `judgeLeadModel`, or `strictLeadModel` to `false`, ends the warning.
 
 ## When the judge stops working
 
-If five hint attempts in a row produce nothing (timeouts, errors, or strict-mode mismatches), the extension shows one warning and logs a `judge-degraded` entry. The count is shared by the main agent and its subagents, since they use the same judge; if the fifth failure happens in a subagent that cannot show a warning, the next agent that can shows it. The warning says whether the latest failure was the judge or came before it (listing or shortlisting skills), and each `judge-failed` log entry carries the same `stage`. The warning repeats only after a judgment has worked again and five more attempts have failed.
+If five hint attempts in a row produce nothing (timeouts, errors, or answers discarded because a fallback judge answered), the extension shows one warning and logs a `judge-degraded` entry. The count is shared by the main agent and its subagents, since they use the same judge; if the fifth failure happens in a subagent that cannot show a warning, the next agent that can shows it. The warning says whether the latest failure was the judge or came before it (listing or shortlisting skills), and each `judge-failed` log entry carries the same `stage`. The warning repeats only after a judgment has worked again and five more attempts have failed.
 
 A hint has 2 seconds to be judged (`SKILL_HINTS_TIMEOUT_MS` changes that). OMP gives each judge model `judgment.attemptTimeoutMs` before it moves to the next one in the `judge` fallback chain, and that defaults to 3 seconds: longer than the hint budget, so a slow or failing first judge uses the whole budget and the fallback never answers. If you rely on a fallback judge, set the attempt timeout below the budget:
 
@@ -111,7 +113,14 @@ To adjust the context budget or send only the prompt and skill descriptions:
 
 ## Langfuse observability
 
-When `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` points at a Langfuse OTLP endpoint (with `OTEL_EXPORTER_OTLP_TRACES_HEADERS`), every `judgment` span is tagged with `skill-hints`, `agent:main`/`agent:sub`, `hinted`/`no-hint`, and `host:<hostname>`, plus metadata (`host`, `cwd`, `threshold`, `noneP`, `confidence`, `topSkill`, `topScore`).
+When `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` points at a Langfuse OTLP endpoint (with `OTEL_EXPORTER_OTLP_TRACES_HEADERS`), the extension adds attributes to each `judgment` span.
 
-- `telemetryPayload`: `"auto"` (default, follows `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`), `"full"`, or `"none"` — controls whether JSON `langfuse.observation.input` and `langfuse.observation.output` are attached to the span.
-- `langfuseScores`: `true` (default) — posts fire-and-forget `hint_followed` (`1` when loaded, `0` when unread by the next turn) and `missed_hint` (`1` when an unhinted skill is loaded) scores to `/api/public/scores`. No-ops silently when Langfuse is not configured.
+- **Tags** (`skill-hints`, `agent:main` or `agent:sub`, `hinted` or `no-hint`, `host:<hostname>`) are set only on a judgment that produced an answer to act on. A judgment that failed, timed out, or was discarded because a fallback model answered has no tags (a discarded one carries only the `skill_hints.*` attributes below, including `skill_hints.modelMismatch`).
+- **Trace metadata**: `project` is the working folder's name, so one project's judgments group together.
+- **Session**: `langfuse.session.id` is OMP's session id, so a conversation's judgments group as one Langfuse session. It is left out if the id is not US-ASCII or is 200 characters or longer.
+- **Observation metadata**: `host`, `agentKind`, `agentName`, `cwd` (the folder name only, not the path), `threshold`, `contextChars`, `hintedCount`, `noneP`, `confidence`, `parentId` (subagents only), and `topSkill` and `topScore` (when any skill was scored).
+- **`skill_hints.*` attributes**: `threshold`, `candidates`, `prefilterCandidates`, `prefilterKept`, `prefilterDropped`, `noneP`, `confidence`, `hinted`, `scores` (the top five), `judgeLeadModel` (when a lead model is known), and `servedModel` with `leadSubstituted` when a fallback model's answer was accepted.
+- `telemetryPayload`: `"auto"` (default, follows `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`), `"full"`, or `"none"` controls whether JSON `langfuse.observation.input` and `langfuse.observation.output` are attached to the span.
+- `langfuseScores`: `true` (default) posts fire-and-forget scores to `/api/public/scores`, and does nothing when Langfuse is not configured. Each score has a stable id, and each is sent once per judgment:
+  - `hint_followed` is `1` for a hinted skill the agent read, and `0` for one it did not read by the time the agent run ends (or, if that did not happen, when the next prompt starts or the session shuts down). A skill read after that point is not counted, and a hint that was scored is not scored again if the same prompt is retried.
+  - `missed_hint` is `1` when the agent reads a skill that was not hinted. It is not sent for a skill the prompt named as `skill://<name>`, one already in context before the prompt, or one you excluded.

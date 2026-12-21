@@ -5,10 +5,11 @@ Skill hints suggests skills to the agent. On each prompt it asks a small decisio
 ## What happens on a prompt
 
 1. **Collect the skills.** The installed skills, minus any you excluded, any already read or already suggested since the last compaction, and any the prompt names itself as `skill://<name>`.
-2. **Shortlist by keyword.** If more than 18 skills remain, a keyword ranking of the prompt and the recent conversation keeps the 18 best matches. With 18 or fewer, or when no skill shares a word with the prompt, all of them go to the judge.
+2. **Shortlist by keyword.** If more than 18 skills remain, a keyword ranking of the prompt and the recent conversation keeps up to 18, and only skills that share a word with them, so the judge can get fewer than 18. With 18 or fewer, or when no skill shares a word with the prompt, all of them go to the judge.
 3. **Ask the judge one multiple-choice question.** The options are the shortlisted skills plus "none". The judge answers with a probability for each option; they add up to 1.
-4. **Pick.** Nothing is hinted unless the skills together (1 minus "none") reach the cut-off and the top skill beats "none". Then the top skill, and only that one, is hinted.
-5. **Hint.** The agent sees: "Matched skill(s) for this turn (not yet loaded). Read skill://<name> before proceeding unless it clearly does not apply.", followed by the skill's name and up to 1,000 characters of its description. You see one line with the judge model, the skill's percentage and the "none" percentage.
+4. **Check who answered.** The cut-offs were set for one judge model. If that model is down and OMP falls back to another one in the judge role's chain, the fallback's answer is thrown away and nothing is hinted (the log notes it). The judge model is the one named by `judgeLeadModel` in the skill-hints config, else the `judge` role in OMP's `config.yml`; if neither can be found, the check is off and a warning says so at startup.
+5. **Pick.** Nothing is hinted unless the skills together (1 minus "none") reach the cut-off and the top skill beats "none". Then the top skill, and only that one, is hinted.
+6. **Hint.** The agent sees: "Matched skill(s) for this turn (not yet loaded). Read skill://<name> before proceeding unless it clearly does not apply.", followed by the skill's name and up to 1,000 characters of its description. You see one line with the judge model, the skill's percentage and the "none" percentage.
 
 ## What the judge is given
 

@@ -11,6 +11,8 @@ type Matcher = (name: string) => boolean;
 // or another wording of the question.
 export const DEFAULT_THRESHOLD = 0.92;
 export const DEFAULT_SUBAGENT_THRESHOLD = 0.9;
+/** A `threshold` below this is almost certainly a value from before 0.4.0, when it was a per-skill score. */
+export const OLD_THRESHOLD_BELOW = 0.85;
 export const DEFAULT_PREFILTER_LIMIT = 18;
 export const DEFAULT_CONTEXT_MAX_CHARS = 12_000;
 
@@ -25,7 +27,7 @@ export interface ExclusionConfig {
   readonly subagentThreshold: number;
   /** Optional lead-model override for the judge; trimmed, non-empty when set. */
   readonly judgeLeadModel?: string;
-  /** Whether an answer from any model other than `judgeLeadModel` is discarded. */
+  /** Whether an answer from any model other than the lead model (`judgeLeadModel`, else the `judge` role) is discarded. */
   readonly strictLeadModel: boolean;
   /** Whether agent-facing hint content carries numeric scores (TUI renderer always shows % to the user). */
   readonly showScores: boolean;
@@ -55,7 +57,7 @@ const emptyConfig: ExclusionConfig = {
   matchers: [],
   threshold: DEFAULT_THRESHOLD,
   subagentThreshold: DEFAULT_SUBAGENT_THRESHOLD,
-  strictLeadModel: false,
+  strictLeadModel: true,
   showScores: false,
   prefilterLimit: DEFAULT_PREFILTER_LIMIT,
   contextMaxChars: DEFAULT_CONTEXT_MAX_CHARS,
@@ -97,7 +99,7 @@ function parse(text: string): ExclusionConfig {
     threshold = DEFAULT_THRESHOLD,
     subagentThreshold = DEFAULT_SUBAGENT_THRESHOLD,
     judgeLeadModel,
-    strictLeadModel = false,
+    strictLeadModel = true,
     showScores = false,
     prefilterLimit = DEFAULT_PREFILTER_LIMIT,
     contextMaxChars = DEFAULT_CONTEXT_MAX_CHARS,
@@ -220,5 +222,27 @@ export function buildConfigNotice(
   return {
     text: `Skill hints: ${count} excluded from suggestions (${names}). Edit ${file} to change.${warning}`,
     level: unmatched.length ? "warning" : "info",
+  };
+}
+
+/** A one-time warning for a `threshold` written when it was a per-skill score; the configured value is left alone. */
+export function buildThresholdNotice(file: string, config: ExclusionConfig): ConfigNotice | undefined {
+  if (config.error !== undefined) return undefined;
+  // Both defaults are above the cut, so a value below it was written by hand.
+  const low = ([["threshold", config.threshold], ["subagentThreshold", config.subagentThreshold]] as const).filter(([, value]) => value < OLD_THRESHOLD_BELOW);
+  if (!low.length) return undefined;
+  const values = low.map(([key, value]) => `${key} ${value}`).join(" and ");
+  return {
+    text: `Skill hints: ${values} in ${file} ${low.length > 1 ? "are" : "is"} low. Since 0.4.0 the threshold is the share all skills together must reach (1 minus the chance of "none"), not a per-skill score, and below about 0.9 it hints on roughly half of ordinary prompts. The defaults are ${DEFAULT_THRESHOLD} (your prompts) and ${DEFAULT_SUBAGENT_THRESHOLD} (subagents); remove the setting or raise it.`,
+    level: "warning",
+  };
+}
+
+/** A one-time warning that no lead model is known, so an answer from a fallback judge cannot be told apart. */
+export function buildLeadModelNotice(file: string, agentDir: string, config: ExclusionConfig, lead: string | undefined): ConfigNotice | undefined {
+  if (config.error !== undefined || lead !== undefined || !config.strictLeadModel) return undefined;
+  return {
+    text: `Skill hints: could not find which model is the judge (no judgeLeadModel in ${file} and no judge role under modelRoles in ${path.join(agentDir, "config.yml")}), so the check that discards answers from a fallback judge is off. Set judgeLeadModel to the judge model to turn it on.`,
+    level: "warning",
   };
 }

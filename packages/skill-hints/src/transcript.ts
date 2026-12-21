@@ -2,6 +2,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Candidate } from "./candidates.js";
 import { record, type SessionEntry } from "./host.js";
+import { resolveSkillReference } from "./judge.js";
 
 type Touch = { kind: "hint" | "read-note" | "suggested-note" | "load"; name: string; index: number };
 interface TranscriptScan {
@@ -24,17 +25,18 @@ function normalizedPath(value: string, cwd: string, platform: NodeJS.Platform) {
 
 const SELECTOR = /(?::(?:raw|-?\d+(?:[-+]\d*)?(?:,-?\d+(?:[-+]\d*)?)*))+$/;
 
+const SKILL_SCHEME = "skill://";
+
 export function externalSkillPath(ref: string, catalog: ReadonlyMap<string, Candidate>): string | undefined {
   const selector = SELECTOR.exec(ref);
-  const match = /^skill:\/\/([^/\\:]+)(?:\/(.*))?$/.exec(ref.slice(0, selector?.index));
-  const name = match?.[1];
-  if (!match || !name) return;
-  const skill = catalog.get(name);
-  if (!skill || skill.ref.startsWith("skill://")) return;
-  let rest = match[2];
+  const body = ref.slice(0, selector?.index);
+  if (!body.startsWith(SKILL_SCHEME)) return;
+  // `skill://docs/pdf` may name a loaded skill that OMP namespaced as `docs/pdf`; its ref is `skill://` and OMP resolves it.
+  const found = resolveSkillReference(body.slice(SKILL_SCHEME.length), candidate => catalog.has(candidate) ? candidate : undefined);
+  const skill = found && catalog.get(found.name);
+  if (!found || !skill || skill.ref.startsWith(SKILL_SCHEME)) return;
+  let rest = found.rest;
   if (!rest || rest === "SKILL.md") return skill.filePath + (selector?.[0] ?? ":raw");
-  // `skill://docs/pdf` may name a loaded skill that OMP namespaced as `docs/pdf`; that one is OMP's to resolve.
-  if (catalog.has(`${name}/${rest.split("/")[0]}`)) return;
   try {
     rest = decodeURIComponent(rest);
   } catch { /* Not percent-encoded; use it as written. */ }
@@ -46,10 +48,25 @@ export function externalSkillPath(ref: string, catalog: ReadonlyMap<string, Cand
   return resolved + (selector?.[0] ?? "");
 }
 
-export function skillBody(value: unknown, files: ReadonlyMap<string, string>, cwd: string, platform: NodeJS.Platform = process.platform): string | undefined {
+/**
+ * The skill a `read` path loads, or undefined. A `skill://` reference counts only for the skill itself (its name,
+ * or `<name>/SKILL.md`), not for another file inside it, and the name is resolved against the catalog so a name
+ * containing "/" (`docs/pdf`) is found. `extraNames` are skills known to exist that the catalog no longer lists.
+ */
+export function skillBody(
+  value: unknown,
+  files: ReadonlyMap<string, string>,
+  cwd: string,
+  platform: NodeJS.Platform = process.platform,
+  extraNames: Iterable<string> = [],
+): string | undefined {
   if (typeof value !== "string") return;
   const body = value.replace(SELECTOR, "");
-  if (body.startsWith("skill://")) return /^skill:\/\/([^/\\:]+)(?:\/SKILL\.md)?$/.exec(body)?.[1];
+  if (body.startsWith(SKILL_SCHEME)) {
+    const names = new Set([...files.values(), ...extraNames]);
+    const found = resolveSkillReference(body.slice(SKILL_SCHEME.length), candidate => names.has(candidate) ? candidate : undefined);
+    return found && (found.rest === "" || found.rest === "SKILL.md") ? found.name : undefined;
+  }
   return files.get(normalizedPath(body, cwd, platform));
 }
 
@@ -64,6 +81,7 @@ export function scanTranscript(entries: readonly SessionEntry[], catalog: Readon
   const touches: Touch[] = [];
   const priorStarts = new Map<string, number>();
   const refs = new Map<string, string>();
+  const known = new Set<string>();
   let resetStart = 0;
   let contextStart = 0;
   for (const [index, entry] of entries.entries()) {
@@ -87,6 +105,7 @@ export function scanTranscript(entries: readonly SessionEntry[], catalog: Readon
           if (typeof item?.name !== "string") continue;
           const kind = entry.customType === "skill-hint" ? "hint" : item.state === "suggested" ? "suggested-note" : "read-note";
           touches.push({ kind, name: item.name, index });
+          known.add(item.name);
           if (typeof item.ref !== "string") continue;
           refs.set(item.name, item.ref);
           // A skill missing from a later scan is still recognised by the path it was suggested with.
@@ -102,7 +121,7 @@ export function scanTranscript(entries: readonly SessionEntry[], catalog: Readon
         for (const item of message.content) {
           const call = record(item);
           if (call?.type !== "toolCall" || call.name !== "read" || typeof call.id !== "string") continue;
-          const name = skillBody(record(call.arguments)?.path, files, cwd, platform);
+          const name = skillBody(record(call.arguments)?.path, files, cwd, platform, known);
           if (name) pending.set(call.id, name);
         }
       } else if (message.role === "toolResult" && "toolCallId" in message) {

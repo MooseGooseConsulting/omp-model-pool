@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { buildConfigNotice, createConfigReader, splitCandidates } from "../dist/config.js";
+import { buildConfigNotice, buildLeadModelNotice, buildThresholdNotice, createConfigReader, splitCandidates } from "../dist/config.js";
 
 let writeStamp = 0;
 
@@ -32,7 +32,7 @@ test("defaults and valid overrides load cleanly", t => {
   assert.equal(missing.prefilterLimit, 18);
   assert.equal(missing.contextMaxChars, 12_000);
   assert.equal(missing.showScores, false);
-  assert.equal(missing.strictLeadModel, false);
+  assert.equal(missing.strictLeadModel, true);
   assert.equal(missing.externalSkills, false);
   assert.equal(missing.subagents, true);
   assert.equal(missing.context, true);
@@ -144,4 +144,36 @@ test("startup notice reports matched, unmatched, and invalid configs", t => {
   const invalidNotice = buildConfigNotice(reader.path, writeConfig(reader, '{"exclude":"tdd"}'), [], []);
   assert.equal(invalidNotice?.level, "warning");
   assert.match(invalidNotice?.text ?? "", /is not valid/);
+});
+
+test("a threshold below 0.85 gets a notice naming the key and the defaults, and keeps its value", t => {
+  const reader = fixture(t);
+  assert.equal(buildThresholdNotice(reader.path, reader.read()), undefined);
+  assert.equal(buildThresholdNotice(reader.path, writeConfig(reader, { threshold: 0.85, subagentThreshold: 0.9 })), undefined);
+
+  const old = writeConfig(reader, { threshold: 0.8 });
+  assert.equal(old.threshold, 0.8);
+  const notice = buildThresholdNotice(reader.path, old);
+  assert.equal(notice.level, "warning");
+  assert.match(notice.text, /threshold 0\.8 in .* is low/);
+  assert.doesNotMatch(notice.text, /subagentThreshold/);
+  assert.match(notice.text, /0\.4\.0/);
+  assert.match(notice.text, /defaults are 0\.92 .* 0\.9 /);
+
+  const both = buildThresholdNotice(reader.path, writeConfig(reader, { threshold: 0.5, subagentThreshold: 0.6 }));
+  assert.match(both.text, /threshold 0\.5 and subagentThreshold 0\.6 in .* are low/);
+  assert.match(buildThresholdNotice(reader.path, writeConfig(reader, { subagentThreshold: 0.8 })).text, /subagentThreshold 0\.8/);
+
+  assert.equal(buildThresholdNotice(reader.path, writeConfig(reader, "{ not json")), undefined);
+});
+
+test("the lead-model notice appears only when the check is on and no lead model is known", t => {
+  const reader = fixture(t);
+  const settings = reader.read();
+  const notice = buildLeadModelNotice(reader.path, "/agent", settings, undefined);
+  assert.equal(notice.level, "warning");
+  assert.match(notice.text, /judgeLeadModel/);
+  assert.equal(buildLeadModelNotice(reader.path, "/agent", settings, "provider/model"), undefined);
+  assert.equal(buildLeadModelNotice(reader.path, "/agent", writeConfig(reader, { strictLeadModel: false }), undefined), undefined);
+  assert.equal(buildLeadModelNotice(reader.path, "/agent", writeConfig(reader, "{ not json"), undefined), undefined);
 });

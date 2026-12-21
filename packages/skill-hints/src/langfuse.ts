@@ -11,7 +11,7 @@ export interface LangfuseTarget {
 }
 
 export interface LangfuseScoreInput {
-  /** Langfuse replaces a score that has the same id, so a repeated or corrected score does not pile up. */
+  /** A stable id for the score; the caller sends each id once, because Langfuse replaces a score only when id, name and day all match. */
   id?: string;
   traceId: string;
   observationId?: string;
@@ -113,6 +113,8 @@ export function shouldCapturePayload(mode: TelemetryPayloadMode, env: Readonly<R
 
 export interface LangfuseSpanInput {
   host?: string | undefined;
+  /** OMP's session id; sent as the Langfuse session only when it is US-ASCII and under 200 characters. */
+  sessionId?: string | undefined;
   agentKind: string;
   agentName: string;
   parentId?: string | undefined;
@@ -134,18 +136,22 @@ export function buildLangfuseAttributes(input: LangfuseSpanInput): SpanAttribute
   const agentTag = input.agentKind === "main" ? "agent:main" : "agent:sub";
   const hintedTag = input.picked.length > 0 ? "hinted" : "no-hint";
   const top = input.ranked[0];
+  const project = path.basename(input.cwd) || input.cwd;
   const attrs: SpanAttributes = {
     "langfuse.trace.tags": ["skill-hints", agentTag, hintedTag, `host:${host}`],
     "langfuse.observation.metadata.host": host,
     "langfuse.observation.metadata.agentKind": input.agentKind,
     "langfuse.observation.metadata.agentName": input.agentName,
-    "langfuse.observation.metadata.cwd": path.basename(input.cwd) || input.cwd,
+    "langfuse.observation.metadata.cwd": project,
     "langfuse.observation.metadata.threshold": input.threshold,
     "langfuse.observation.metadata.contextChars": input.contextChars,
     "langfuse.observation.metadata.hintedCount": input.picked.length,
     "langfuse.observation.metadata.noneP": Math.round(input.noneP * 1000) / 1000,
     "langfuse.observation.metadata.confidence": Math.round(input.confidence * 1000) / 1000,
   };
+  // The folder name only, so the same project groups together across machines and no path leaves the machine.
+  attrs["langfuse.trace.metadata.project"] = project;
+  if (input.sessionId !== undefined && /^[ -~]{1,199}$/.test(input.sessionId)) attrs["langfuse.session.id"] = input.sessionId;
   if (input.parentId !== undefined) attrs["langfuse.observation.metadata.parentId"] = input.parentId;
   if (top) {
     attrs["langfuse.observation.metadata.topSkill"] = top.skill.name;

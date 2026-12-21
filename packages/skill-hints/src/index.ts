@@ -3,11 +3,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createCandidateSource, type Candidate } from "./candidates.js";
-import { buildConfigNotice, createConfigReader, isExcluded, splitCandidates, type ConfigNotice } from "./config.js";
+import { buildConfigNotice, buildLeadModelNotice, buildThresholdNotice, createConfigReader, isExcluded, splitCandidates, type ConfigNotice } from "./config.js";
 import { buildDigest } from "./digest.js";
 import { record, type CustomMessage, type ExtensionAPI, type ExtensionContext, type JudgeRequest, type JudgmentModule, type SpanContext } from "./host.js";
 import { askJudge, buildRequest, clipPrompt, createFailureTracker, formatScore, hintMessage, invokedSkill, leadModelOutcome, skillsNamedInPrompt, pick, type SpanAttributes } from "./judge.js";
-import { buildLangfuseAttributes, loadOtelEnv, postLangfuseScore, resolveLangfuseTarget, shouldCapturePayload } from "./langfuse.js";
+import { createJudgeRoleReader } from "./judge-role.js";
+import { buildLangfuseAttributes, loadOtelEnv, postLangfuseScore, resolveLangfuseTarget, shouldCapturePayload, type LangfuseTarget } from "./langfuse.js";
 import { createLog } from "./log.js";
 import { prefilterCandidates } from "./prefilter.js";
 import { renderSkillHint } from "./render.js";
@@ -27,7 +28,11 @@ interface PendingTurn {
   hinted: string[];
   scores: Map<string, number>;
   prefilterDropped: Set<string>;
+  /** Skills that were already in context or named in the prompt, so reading one is not a missed hint. */
+  inContext: Set<string>;
   loaded: Set<string>;
+  /** Hinted skills that already have their one final `hint_followed` score, read or unread. */
+  scored: Set<string>;
 }
 
 export interface ExtensionDeps {
@@ -47,6 +52,7 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
   const agentDir = pi.pi.getAgentDir();
   const host = os.hostname();
   const config = createConfigReader(agentDir);
+  const judgeRole = createJudgeRoleReader(agentDir);
   const candidates = createCandidateSource(pi, () => config.read().externalSkills);
   const writeLog = createLog(agentDir);
   const otelEnv = () => loadOtelEnv(agentDir, deps.env, deps.homeDir);
@@ -54,15 +60,30 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
   const failures = createFailureTracker(FAILURE_STREAK_LIMIT);
   const substitutionLogged = new Set<string>();
   const pendingBySession = new Map<string, PendingTurn>();
+  let thresholdNoticeShown = false;
+  let leadNoticeShown = false;
 
   function log(ctx: ExtensionContext, sessionId: string, event: string, fields: Record<string, unknown>) {
     const { kind, name, id, parentId } = ctx.agent;
     writeLog(sessionId, event, { host, ...fields, agent: { kind, name, id, ...(parentId === undefined ? {} : { parentId }) } });
   }
 
-  // One hint has one "followed" score. A retried prompt reuses its judgment, so the same hint can be scored
-  // unread and later read; the shared id makes the later score replace the earlier one.
+  // Langfuse replaces a score only when its id, name and day all match, so a hint is scored once and never again,
+  // however many times the turn is flushed or restored from the memo.
   const followedScoreId = (spanId: string, skillName: string) => `skill-hints:hint_followed:${spanId}:${skillName}`;
+
+  function scoreHint(turn: PendingTurn, skillName: string, value: 0 | 1, target: LangfuseTarget): Promise<boolean> | undefined {
+    if (!turn.spanContext || turn.scored.has(skillName)) return undefined;
+    turn.scored.add(skillName);
+    return postLangfuseScore({
+      id: followedScoreId(turn.spanContext.spanId, skillName),
+      traceId: turn.spanContext.traceId,
+      observationId: turn.spanContext.spanId,
+      name: "hint_followed",
+      value,
+      comment: `${value ? "loaded" : "unread"}:${skillName}`,
+    }, target, deps.fetchImpl);
+  }
 
   async function flushUnfollowedHints(sessionId: string, langfuseEnabled: boolean, awaitPosts = false) {
     const previous = pendingBySession.get(sessionId);
@@ -74,14 +95,8 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
     const posts: Promise<boolean>[] = [];
     for (const skillName of previous.hinted) {
       if (previous.loaded.has(skillName)) continue;
-      posts.push(postLangfuseScore({
-        id: followedScoreId(previous.spanContext.spanId, skillName),
-        traceId: previous.spanContext.traceId,
-        observationId: previous.spanContext.spanId,
-        name: "hint_followed",
-        value: 0,
-        comment: `unread:${skillName}`,
-      }, target, deps.fetchImpl));
+      const post = scoreHint(previous, skillName, 0, target);
+      if (post) posts.push(post);
     }
     if (awaitPosts && posts.length) await Promise.allSettled(posts);
   }
@@ -104,21 +119,36 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.agent.kind !== "main") return;
     const sessionId = ctx.sessionManager.getSessionId();
-    let notice: ConfigNotice | undefined;
+    const notices: ConfigNotice[] = [];
     try {
       const settings = config.read();
       const { excluded, unmatched } = settings.exclude.length
         ? splitCandidates(await candidates.list(ctx.cwd), settings)
         : { excluded: [], unmatched: [] };
-      notice = buildConfigNotice(config.path, settings, excluded, unmatched);
+      const notice = buildConfigNotice(config.path, settings, excluded, unmatched);
+      if (notice) notices.push(notice);
+      const thresholdNotice = thresholdNoticeShown ? undefined : buildThresholdNotice(config.path, settings);
+      if (thresholdNotice) {
+        thresholdNoticeShown = true;
+        notices.push(thresholdNotice);
+      }
+      const lead = settings.judgeLeadModel ?? judgeRole();
+      const leadNotice = leadNoticeShown ? undefined : buildLeadModelNotice(config.path, agentDir, settings, lead);
+      if (leadNotice) {
+        leadNoticeShown = true;
+        notices.push(leadNotice);
+        log(ctx, sessionId, "lead-model-unknown", {});
+      }
       if (settings.error !== undefined) log(ctx, sessionId, "config-error", { reason: settings.error });
       else log(ctx, sessionId, "config", { exclude: settings.exclude, matched: excluded.sort(), unmatched });
     } catch (error) {
       log(ctx, sessionId, "config-error", { reason: error instanceof Error ? error.message : String(error) });
     }
-    try {
-      if (notice && typeof ctx.ui?.notify === "function") ctx.ui.notify(notice.text, notice.level);
-    } catch { /* A startup notice must not break the session. */ }
+    for (const notice of notices) {
+      try {
+        if (typeof ctx.ui?.notify === "function") ctx.ui.notify(notice.text, notice.level);
+      } catch { /* A startup notice must not break the session. */ }
+    }
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
@@ -198,12 +228,13 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
       }
       const request = buildRequest(prompt, shortlist, digest);
       const threshold = ctx.agent.kind === "main" ? settings.threshold : settings.subagentThreshold;
+      const lead = settings.judgeLeadModel ?? judgeRole();
       const key = createHash("sha256").update(JSON.stringify([
         request.state,
         request.questions,
         shortlist.map(skill => skill.ref),
         threshold,
-        settings.judgeLeadModel ?? null,
+        lead ?? null,
         settings.strictLeadModel,
         settings.showScores,
         settings.prefilterLimit,
@@ -215,7 +246,7 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
         timeLeft();
         return hint;
       }
-      ownPromise = judgeHint(shortlist, request, threshold, settings.judgeLeadModel, settings.strictLeadModel, settings.showScores, settings.telemetryPayload).catch(error => {
+      ownPromise = judgeHint(shortlist, request, threshold, settings.judgeLeadModel, lead, settings.strictLeadModel, settings.showScores, settings.telemetryPayload).catch(error => {
         evictOwnAttempt();
         throw error;
       });
@@ -229,7 +260,8 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
       shortlist: readonly Candidate[],
       request: JudgeRequest,
       threshold: number,
-      judgeLeadModel: string | undefined,
+      configuredLeadModel: string | undefined,
+      leadModel: string | undefined,
       strictLeadModel: boolean,
       showScores: boolean,
       telemetryPayload: ReturnType<typeof config.read>["telemetryPayload"],
@@ -253,7 +285,7 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
         request,
         timeoutMs,
         outcome,
-        judgeLeadModel,
+        configuredLeadModel,
         spanContext => {
           capturedSpan = spanContext;
           if (pendingTurn) pendingTurn.spanContext = spanContext;
@@ -262,8 +294,9 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
       );
       timeLeft();
       const servedModel = `${result.provider}/${result.model}`;
-      const lead = leadModelOutcome(result, judgeLeadModel, strictLeadModel);
-      if (lead === "rejected" && judgeLeadModel) {
+      // The check uses the configured judge model, or else the judge role, so a fallback judge never hints unasked.
+      const leadOutcome = leadModelOutcome(result, leadModel, strictLeadModel);
+      if (leadOutcome === "rejected" && leadModel) {
         resolveOutcome?.({
           "skill_hints.threshold": threshold,
           "skill_hints.candidates": shortlist.length,
@@ -272,7 +305,7 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
           "skill_hints.prefilterDropped": fields.prefilterDropped,
           "skill_hints.hinted": [],
           "skill_hints.scores": [],
-          "skill_hints.judgeLeadModel": judgeLeadModel,
+          "skill_hints.judgeLeadModel": leadModel,
           "skill_hints.servedModel": servedModel,
           "skill_hints.modelMismatch": "true",
         });
@@ -281,7 +314,7 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
           judgeId,
           ...(capturedSpan ? { traceId: capturedSpan.traceId, spanId: capturedSpan.spanId } : {}),
           reason: "judge-model-mismatch",
-          judgeLeadModel,
+          judgeLeadModel: leadModel,
           servedModel,
           provider: result.provider,
           model: result.model,
@@ -291,15 +324,16 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
         noteFailure(ctx, sessionId, "judge-model-mismatch", "judge");
         return undefined;
       }
-      if (lead === "substituted" && !substitutionLogged.has(sessionId)) {
+      if (leadOutcome === "substituted" && !substitutionLogged.has(sessionId)) {
         if (substitutionLogged.size >= MAX_TRACKED_SESSIONS) substitutionLogged.clear();
         substitutionLogged.add(sessionId);
-        log(ctx, sessionId, "lead-model-substituted", { judgeLeadModel, servedModel });
+        log(ctx, sessionId, "lead-model-substituted", { judgeLeadModel: leadModel, servedModel });
       }
       failures.success();
       const { ranked, picked, noneP, confidence } = pick(result.answers, shortlist, threshold);
       const langfuseAttrs = buildLangfuseAttributes({
         host,
+        sessionId,
         agentKind: ctx.agent.kind,
         agentName: ctx.agent.name,
         parentId: ctx.agent.parentId,
@@ -324,8 +358,8 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
         "skill_hints.prefilterDropped": fields.prefilterDropped,
         "skill_hints.noneP": Math.round(noneP * 1000) / 1000,
         "skill_hints.confidence": Math.round(confidence * 1000) / 1000,
-        ...(judgeLeadModel === undefined ? {} : { "skill_hints.judgeLeadModel": judgeLeadModel }),
-        ...(lead === "substituted" ? { "skill_hints.servedModel": servedModel, "skill_hints.leadSubstituted": "true" } : {}),
+        ...(leadModel === undefined ? {} : { "skill_hints.judgeLeadModel": leadModel }),
+        ...(leadOutcome === "substituted" ? { "skill_hints.servedModel": servedModel, "skill_hints.leadSubstituted": "true" } : {}),
         "skill_hints.hinted": picked.map(({ skill }) => skill.name),
         "skill_hints.scores": ranked.slice(0, 5).map(({ skill, p }) => `${skill.name}=${formatScore(p)}`),
       });
@@ -336,7 +370,9 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
         hinted: picked.map(({ skill }) => skill.name),
         scores: new Map(ranked.map(({ skill, p }) => [skill.name, p])),
         prefilterDropped: new Set(fields.prefilterDropped),
+        inContext: new Set(fields.inContext),
         loaded: new Set(),
+        scored: new Set(),
       };
       pendingTurn = recordedTurn;
       pendingBySession.set(sessionId, recordedTurn);
@@ -349,8 +385,8 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
         judgeId,
         ...(capturedSpan ? { traceId: capturedSpan.traceId, spanId: capturedSpan.spanId } : {}),
         model: servedModel,
-        ...(judgeLeadModel === undefined ? {} : { judgeLeadModel }),
-        ...(lead === "substituted" ? { substituted: true } : {}),
+        ...(leadModel === undefined ? {} : { judgeLeadModel: leadModel }),
+        ...(leadOutcome === "substituted" ? { substituted: true } : {}),
         ms: Math.round(performance.now() - start),
         noneP: Math.round(noneP * 10000) / 10000,
         confidence: Math.round(confidence * 10000) / 10000,
@@ -458,7 +494,8 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
     const files = skillFiles(await candidates.list(ctx.cwd), ctx.cwd);
     const sessionId = ctx.sessionManager.getSessionId();
     const pending = pendingBySession.get(sessionId);
-    const langfuseEnabled = config.read().langfuseScores;
+    const settings = config.read();
+    const langfuseEnabled = settings.langfuseScores;
     const target = langfuseEnabled && pending?.spanContext ? resolveLangfuseTarget(otelEnv()) : undefined;
     for (const ref of parts) {
       const name = skillBody(ref, files, ctx.cwd);
@@ -472,24 +509,21 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
       });
       if (!pending || pending.loaded.has(name)) continue;
       pending.loaded.add(name);
-      if (!target || !pending.spanContext) continue;
+      const span = pending.spanContext;
+      if (!target || !span) continue;
       if (wasHinted) {
-        void postLangfuseScore({
-          id: followedScoreId(pending.spanContext.spanId, name),
-          traceId: pending.spanContext.traceId,
-          observationId: pending.spanContext.spanId,
-          name: "hint_followed",
-          value: 1,
-          comment: `loaded:${name}`,
-        }, target, deps.fetchImpl);
+        void scoreHint(pending, name, 1, target);
       } else {
+        // Reading a skill that was already in context, named in the prompt or excluded is not a hint the judge missed.
+        if (pending.inContext.has(name) || isExcluded(settings, name)) continue;
         const score = pending.scores.get(name);
         const reason = pending.prefilterDropped.has(name)
           ? "prefilter-dropped"
           : score !== undefined ? `score=${formatScore(score)}` : "not-shortlisted";
         void postLangfuseScore({
-          traceId: pending.spanContext.traceId,
-          observationId: pending.spanContext.spanId,
+          id: `skill-hints:missed_hint:${span.spanId}:${name}`,
+          traceId: span.traceId,
+          observationId: span.spanId,
           name: "missed_hint",
           value: 1,
           comment: `${name} (${reason})`,

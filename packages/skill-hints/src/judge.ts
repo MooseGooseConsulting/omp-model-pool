@@ -28,10 +28,24 @@ export function wellFormed(text: string): string {
 }
 
 /**
- * Catalog skills the prompt names as `skill://<name>`. A skill name can contain "/" (`docs/pdf`), and a reference
- * can continue into a file inside the skill (`skill://pdf/forms.md`), so each reference is matched to the longest
- * catalog name it equals or starts with.
+ * The longest catalog name a skill reference (the text after `skill://`, selector removed) equals or starts with at a
+ * "/", and what follows it. A skill name can contain "/" (`docs/pdf`), and a reference can continue into a file
+ * inside the skill (`pdf/forms.md`). `lookup` returns the catalog's own spelling of a name, or undefined.
  */
+export function resolveSkillReference(
+  reference: string,
+  lookup: (candidate: string) => string | undefined,
+): { name: string; rest: string } | undefined {
+  let end = reference.length;
+  while (end > 0) {
+    const name = lookup(reference.slice(0, end));
+    if (name !== undefined) return { name, rest: reference.slice(end + 1) };
+    end = reference.lastIndexOf("/", end - 1);
+  }
+  return undefined;
+}
+
+/** Catalog skills the prompt names as `skill://<name>`, matched to the longest catalog name each reference starts with. */
 export function skillsNamedInPrompt(prompt: string, names: Iterable<string>): Set<string> {
   const byLower = new Map<string, string>();
   for (const name of names) byLower.set(name.toLowerCase(), name);
@@ -39,16 +53,8 @@ export function skillsNamedInPrompt(prompt: string, names: Iterable<string>): Se
   const pattern = /(?:^|[\s(`"'[<])skill:\/\/([^\s:;,)"'`\]>]+)/gi;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(prompt)) !== null) {
-    let reference = match[1]!.toLowerCase().replace(/\/+$/, "");
-    while (reference) {
-      const name = byLower.get(reference);
-      if (name !== undefined) {
-        found.add(name);
-        break;
-      }
-      const slash = reference.lastIndexOf("/");
-      reference = slash === -1 ? "" : reference.slice(0, slash);
-    }
+    const name = resolveSkillReference(match[1]!.toLowerCase().replace(/\/+$/, ""), candidate => byLower.get(candidate))?.name;
+    if (name !== undefined) found.add(name);
   }
   return found;
 }
