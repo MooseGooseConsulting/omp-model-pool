@@ -1,6 +1,6 @@
 # OMP Skill Hints
 
-Suggests the skill that fits a prompt, or two when the judge is torn between them, without loading it, showing each description up to 1,000 characters. What the judge is asked, word for word, is in [docs/skill-hints](../../docs/skill-hints/README.md). Hints name every skill as `skill://<name>`, and when external skills are enabled (see below), the extension also redirects that read to the file for skills OMP has not loaded itself. After compaction, it reminds the agent about skills whose instructions or unread suggestions fell out of context.
+Suggests the skill that fits a prompt without loading it, showing its description up to 1,000 characters. What the judge is asked, word for word, is in [docs/skill-hints](../../docs/skill-hints/README.md). Hints name every skill as `skill://<name>`, and when external skills are enabled (see below), the extension also redirects that read to the file for skills OMP has not loaded itself. After compaction, it reminds the agent about skills whose instructions or unread suggestions fell out of context.
 
 Install it from this repository's marketplace (see the [repository README](../../README.md#install)), then start a new OMP session. If you already installed the standalone extension, disable that copy first to avoid duplicate hints.
 
@@ -24,15 +24,15 @@ You can still invoke excluded skills yourself.
 
 ## Match threshold
 
-The judge evaluates one `choice` question across the shortlisted skills plus an explicit `"none"` option (so every skill competes against `"none"` in a single probability distribution summing to 1). A hint fires when `1 - p(none)` reaches the threshold and the top skill beats `"none"`. The top skill is then hinted. A second skill is hinted with it only when the judge is torn between exactly two: the runner-up beats `"none"`, has at least `0.2`, and has at least half the winner's probability. Main-chat prompts and subagent prompts have separate bars: `threshold` applies to your own prompts (default `0.6`), and `subagentThreshold` applies to prompts handed to subagents (default `0.75`). These defaults are provisional; they have not been fitted to data. Set either one to a number above 0 and at most 1:
+The judge evaluates one `choice` question across the shortlisted skills plus an explicit `"none"` option (so every skill competes against `"none"` in a single probability distribution summing to 1). A hint fires when `1 - p(none)` reaches the threshold and the top skill beats `"none"`. The top skill, and only that one, is then hinted. Main-chat prompts and subagent prompts have separate bars: `threshold` applies to your own prompts (default `0.92`), and `subagentThreshold` applies to prompts handed to subagents (default `0.9`). The defaults come from a test on real prompts ([evaluation](../../docs/skill-hints/evaluation.md)): below about `0.9` this question hints on close to half of ordinary prompts. They were fitted to one judge model and one wording; re-check them if either changes. Set either one to a number above 0 and at most 1:
 
 ```json
-{ "threshold": 0.7, "subagentThreshold": 0.85, "exclude": ["grill-me"] }
+{ "threshold": 0.95, "subagentThreshold": 0.9, "exclude": ["grill-me"] }
 ```
 
 ## Scores & TUI renderer
 
-A custom TUI renderer (`skill-hint`) shows one line with the serving judge model, each skill's percentage and the `none` percentage (expanded, it shows the full `provider/model`, each `skill://` reference and the descriptions) in your terminal, while keeping the agent-facing `message.content` clean and unbiased by default. Set `showScores` to `true` only if you also want the percentage included inside the text sent to the agent:
+A custom TUI renderer (`skill-hint`) shows one line with the serving judge model, the hinted skill's percentage and the `none` percentage (expanded, it shows the full `provider/model`, each `skill://` reference and the descriptions) in your terminal, while keeping the agent-facing `message.content` clean and unbiased by default. Set `showScores` to `true` only if you also want the percentage included inside the text sent to the agent:
 
 ```json
 { "showScores": true }
@@ -76,7 +76,7 @@ Before the judge runs, skills already explicitly referenced as `skill://<name>` 
 
 ## Subagents
 
-Prompts handed to subagents are judged and hinted like your own, against the separate `subagentThreshold` bar (default `0.75`; see Match threshold). To hint only the main chat, set `subagents` to `false` in the same file:
+Prompts handed to subagents are judged and hinted like your own, against the separate `subagentThreshold` bar (default `0.9`; see Match threshold). To hint only the main chat, set `subagents` to `false` in the same file:
 
 ```json
 { "subagents": false }
@@ -94,7 +94,7 @@ This scans ancestor `.agents/skills` directories and `~/.claude/skills` recursiv
 
 ## What the judge sees
 
-The judge receives your current prompt, the shortlisted candidate skills' descriptions inside a single `choice` question (competing against `"none"`), and by default a multi-turn digest of the recent conversation still in context. The digest covers up to eight recent turns (user prompts and assistant replies up to 1,500 characters each, plus up to 12 tool names and intent labels on the latest turn and 4 on older turns), omits tool arguments, tool results, and thinking, and is capped at `contextMaxChars` (default `12000`, up to `40000`). The judge reads the digest together with the prompt to work out what is being asked for or worked on; work the digest shows is already finished does not count.
+The judge receives your current prompt, the shortlisted candidate skills' descriptions inside a single `choice` question (competing against `"none"`), and by default a multi-turn digest of the recent conversation still in context. The digest covers up to eight recent turns (user prompts and assistant replies up to 1,500 characters each, plus up to 12 tool names and intent labels on the latest turn and 4 on older turns), omits tool arguments, tool results, and thinking, and is capped at `contextMaxChars` (default `12000`, up to `40000`). The judge reads the digest together with the prompt to work out what the prompt is asking for; a skill that fitted an earlier part of the conversation, or work the digest shows is already finished, does not count.
 
 To adjust the context budget or send only the prompt and skill descriptions:
 

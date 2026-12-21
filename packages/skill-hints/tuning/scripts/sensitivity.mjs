@@ -1,0 +1,10 @@
+// Same scoring under three other answer keys: loose (>=1 clear vote), strict (3/3 clear votes), recorded-or-majority.
+import { ROOT, VERSIONS, readJsonl, loadBuild, catalogMap } from "./lib.mjs";
+const key = readJsonl(`${ROOT}/data/labels.jsonl`); const catalog = catalogMap(); const L = ["ember", "nemotron", "deepseek"];
+const rules = { majority: (k, n) => k.cls[n], loose: (k, n) => { const c = L.filter(l => k.labels[l]?.skills.includes(n)).length, m = L.filter(l => k.labels[l]?.maybe.includes(n)).length; return c >= 1 ? "right" : m ? "arguable" : "wrong"; }, unanimous: (k, n) => { const c = L.filter(l => k.labels[l]?.skills.includes(n)).length, m = L.filter(l => k.labels[l]?.maybe.includes(n)).length; return c === 3 ? "right" : c === 0 && m === 0 ? "wrong" : "arguable"; }, recordedOrMajority: (k, n) => k.recordedPositives.includes(n) ? "right" : k.cls[n] };
+const fb = (tp, fn, fp) => tp ? 1.25 * tp / (1.25 * tp + 0.25 * fn + fp) : 0; const GRID = Array.from({ length: 95 }, (_, i) => +(0.05 + i * 0.01).toFixed(2));
+for (const v of VERSIONS) { const j = await loadBuild(v, "judge"); const req = new Map(readJsonl(`${ROOT}/data/requests/${v}.jsonl`).map(r => [r.id, r])); const ans = new Map(readJsonl(`${ROOT}/data/judge/${v}.run1.jsonl`).map(r => [r.id, r]));
+  const hset = (k, t) => { const a = ans.get(k.id); return a?.ok ? j.pick(a.answers, req.get(k.id).shortlist.map(n => catalog.get(n)), t).picked.map(x => x.skill.name) : []; };
+  for (const [rn, rule] of Object.entries(rules)) { const score = tf => { let tp = 0, fp = 0, fn = 0, ar = 0; for (const k of key) { const h = hset(k, tf(k)); for (const n of k.universe) { const c = rule(k, n), hit = h.includes(n); if (c === "right") hit ? tp++ : fn++; else if (c === "wrong" && hit) fp++; else if (c === "arguable" && hit) ar++; } } return { tp, fp, fn, ar }; };
+    const d = score(k => req.get(k.id).threshold); let best = { f: -1 }; for (const t of GRID) { const s = score(() => t); const f = fb(s.tp, s.fn, s.fp); if (f >= best.f) best = { f: +f.toFixed(3), t, ...s }; }
+    console.log(v.padEnd(5), rn.padEnd(18), "default:", JSON.stringify(d), "| best F0.5:", JSON.stringify(best)); } }

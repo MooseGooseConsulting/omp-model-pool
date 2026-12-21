@@ -4,11 +4,13 @@ import { record } from "./host.js";
 
 type Matcher = (name: string) => boolean;
 
-// Provisional, not measured: the earlier 0.8 / 0.9 were fitted to independent yes/no scores and do not
-// carry over to a `choice` answer, where every skill and "none" share one total of 1.
-// `threshold` is the lowest share all skills together (`1 - none`) must reach before anything is hinted.
-export const DEFAULT_THRESHOLD = 0.6;
-export const DEFAULT_SUBAGENT_THRESHOLD = 0.75;
+// `threshold` is the lowest share all skills together (`1 - none`) must reach before the top skill is hinted.
+// Set from an independent evaluation on 269 real prompts (2026-12-21, docs/skill-hints/evaluation.md):
+// below about 0.9 this question hints on close to half of ordinary prompts. The data pins the main value
+// only to 0.90-0.95 and the subagent value to 0.85-0.90. These do not carry over to another judge model
+// or another wording of the question.
+export const DEFAULT_THRESHOLD = 0.92;
+export const DEFAULT_SUBAGENT_THRESHOLD = 0.9;
 export const DEFAULT_PREFILTER_LIMIT = 18;
 export const DEFAULT_CONTEXT_MAX_CHARS = 12_000;
 
