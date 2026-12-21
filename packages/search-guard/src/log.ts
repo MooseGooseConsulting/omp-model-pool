@@ -59,3 +59,13 @@ export function appendDecision(agentDir: string, entry: Record<string, unknown>)
   });
   return current;
 }
+
+/**
+ * Resolves once every decision queued for `agentDir` has been written or dropped.
+ * `appendDecision` is fire-and-forget on the tool-call path; a caller that is about to remove the directory
+ * (a test, a host shutting down) waits here first, or a write lands in a directory that is being deleted.
+ */
+export async function settleDecisionLog(agentDir: string): Promise<void> {
+  const logDir = path.join(agentDir, "search-guard");
+  while (logChains.has(logDir)) await logChains.get(logDir);
+}
