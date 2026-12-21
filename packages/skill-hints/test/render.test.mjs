@@ -36,10 +36,12 @@ test("every collapsed and expanded row fits width strictly, including headers an
   for (const expanded of [false, true]) {
     const view = renderSkillHint(message, { expanded }, ansiTheme);
     assert.ok(view);
-    assert.equal(view.isTranscriptBlockCompact(), false);
+    // Collapsed is one inline row that OMP packs tightly; expanded is a multi-row card.
+    assert.equal(view.isTranscriptBlockCompact(), !expanded);
     for (const width of [32, 48, 80, 120]) {
       const rows = view.render(width);
-      assert.ok(rows.length >= 3);
+      if (expanded) assert.ok(rows.length >= 3);
+      else assert.equal(rows.length, 1);
       for (const row of rows) {
         const plain = stripAnsi(row);
         assert.ok(displayWidth(plain) <= width, `expanded=${expanded} width=${width} overflowed (${displayWidth(plain)}): "${plain}"`);
@@ -49,8 +51,7 @@ test("every collapsed and expanded row fits width strictly, including headers an
 
   // Verify expected content at normal width (80 cols)
   const collapsed = renderSkillHint(message, { expanded: false }, ansiTheme).render(80).map(stripAnsi);
-  assert.equal(collapsed[0], "skill-hint · clef-flash");
-  assert.match(collapsed[1], /^  firecrawl-research 48% — Use Firecrawl/);
+  assert.deepEqual(collapsed, ["skill-hint · clef-flash · firecrawl-research 48%, 要約-summary 44% (none 6%)"]);
 
   const expanded = renderSkillHint(message, { expanded: true }, ansiTheme).render(80).map(stripAnsi);
   assert.equal(expanded[0], "skill-hint · cloudflare-workers-ai/@cf/cloudflare/clef-flash · none 6%");

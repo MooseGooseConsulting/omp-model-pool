@@ -22,6 +22,10 @@ function parseArgs(argv) {
 
 export function summarizeHintsLog(text, cutoffMs = 0) {
   const judgesById = new Map();
+  // Log lines written before `judgeId`/`wasHinted` existed: fall back to "was this skill hinted earlier
+  // to the same agent in the same session".
+  const hintedByAgent = new Map();
+  const agentKey = entry => `${entry.session ?? ""}:${entry.agent?.id ?? ""}`;
   let judged = 0;
   let hintedTurns = 0;
   let totalHints = 0;
@@ -46,7 +50,7 @@ export function summarizeHintsLog(text, cutoffMs = 0) {
     if (!raw.trim()) continue;
     let entry;
     try { entry = JSON.parse(raw); } catch { continue; }
-    const ts = Date.parse(entry.ts ?? "");
+    const ts = Date.parse(entry.t ?? entry.ts ?? "");
     if (cutoffMs && Number.isFinite(ts) && ts < cutoffMs) continue;
 
     if (entry.event === "judge") {
@@ -60,12 +64,17 @@ export function summarizeHintsLog(text, cutoffMs = 0) {
       }
       for (const name of hinted) ensure(name).hinted++;
       if (entry.judgeId) judgesById.set(entry.judgeId, new Set(hinted));
+      if (hinted.length) {
+        const seen = hintedByAgent.get(agentKey(entry)) ?? new Set();
+        for (const name of hinted) seen.add(name);
+        hintedByAgent.set(agentKey(entry), seen);
+      }
     } else if (entry.event === "load" && typeof entry.name === "string") {
       const name = entry.name;
       const hintedSet = entry.judgeId ? judgesById.get(entry.judgeId) : undefined;
       const wasHinted = typeof entry.wasHinted === "boolean"
         ? entry.wasHinted
-        : hintedSet?.has(name) ?? false;
+        : hintedSet?.has(name) ?? hintedByAgent.get(agentKey(entry))?.has(name) ?? false;
       if (wasHinted) {
         const key = `${entry.judgeId ?? entry.session ?? ""}:${name}`;
         if (!countedFollow.has(key)) {

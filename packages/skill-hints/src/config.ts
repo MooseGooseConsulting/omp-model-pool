@@ -4,8 +4,9 @@ import { record } from "./host.js";
 
 type Matcher = (name: string) => boolean;
 
-// Calibrated for single-question `choice` (probabilities across all candidates + `none` sum to 1.0):
-// `threshold` gates total skill probability mass (`1 - noneP`), with `top.p > noneP`.
+// Provisional, not measured: the earlier 0.8 / 0.9 were fitted to independent yes/no scores and do not
+// carry over to a `choice` answer, where every skill and "none" share one total of 1.
+// `threshold` is the lowest share all skills together (`1 - none`) must reach before anything is hinted.
 export const DEFAULT_THRESHOLD = 0.6;
 export const DEFAULT_SUBAGENT_THRESHOLD = 0.75;
 export const DEFAULT_PREFILTER_LIMIT = 18;

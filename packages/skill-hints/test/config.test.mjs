@@ -27,8 +27,8 @@ const catalog = (...names) => new Map(names.map(name => [name, { name }]));
 test("defaults and valid overrides load cleanly", t => {
   const reader = fixture(t);
   const missing = reader.read();
-  assert.equal(missing.threshold, 0.8);
-  assert.equal(missing.subagentThreshold, 0.9);
+  assert.equal(missing.threshold, 0.6);
+  assert.equal(missing.subagentThreshold, 0.75);
   assert.equal(missing.prefilterLimit, 18);
   assert.equal(missing.contextMaxChars, 12_000);
   assert.equal(missing.showScores, false);
@@ -92,7 +92,7 @@ test("invalid config values report errors and fall back to defaults", t => {
   for (const [raw, pattern] of cases) {
     const broken = writeConfig(reader, raw);
     assert.match(broken.error ?? "", pattern, raw);
-    assert.equal(broken.threshold, 0.8, raw);
+    assert.equal(broken.threshold, 0.6, raw);
     assert.equal(broken.prefilterLimit, 18, raw);
   }
 });
