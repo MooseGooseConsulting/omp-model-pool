@@ -67,7 +67,6 @@ function wrapPlain(text: string, maxCells: number): string[] {
         line = word;
         lineCells = wordCells;
       } else {
-        // Hard-split an unspaced or CJK run by display cells.
         for (const ch of word) {
           const w = charWidth(ch.codePointAt(0) ?? 0);
           if (lineCells + w > limit && line) {
@@ -111,13 +110,107 @@ function wrapPlain(text: string, maxCells: number): string[] {
 
 function scoreColor(p: number, noneP: number | undefined): string {
   // Under choice routing, low "none" means the judge is confident a skill applies even when split across 2 skills.
-  if (p >= 0.85 || (noneP !== undefined && noneP <= 0.1)) return "success";
+  if (p >= 0.7 || (noneP !== undefined && noneP <= 0.15)) return "success";
   return "warning";
 }
 
-function renderHeader(
+function formatSkillToken(skill: HintSkillDetail, noneP: number | undefined, theme: ExtensionTheme): { plain: string; styled: string } {
+  const pct = typeof skill.p === "number" ? formatPercent(skill.p) : undefined;
+  const plain = pct !== undefined ? `${skill.name} ${pct}` : skill.name;
+  const styledName = theme.fg("accent", theme.bold(skill.name));
+  const styledPct = pct !== undefined && typeof skill.p === "number"
+    ? ` ${theme.fg(scoreColor(skill.p, noneP), pct)}`
+    : "";
+  return { plain, styled: `${styledName}${styledPct}` };
+}
+
+/**
+ * Single-row inline compact rendering for the transcript:
+ *   skill-hint · clef-flash · code-review 88% (none 9%)
+ * Gracefully drops optional suffixes on narrow terminals so it never overflows `width`.
+ */
+function renderInlineCompact(
+  skills: readonly HintSkillDetail[],
   width: number,
-  expanded: boolean,
+  judgeModel: string | undefined,
+  noneP: number | undefined,
+  theme: ExtensionTheme,
+): string {
+  const sep = theme.fg("dim", " · ");
+  const labelPlain = "skill-hint";
+  const labelStyled = theme.fg("customMessageLabel", theme.bold(labelPlain));
+  const modelPlain = judgeModel ? shortModelName(judgeModel) : undefined;
+  const nonePlain = typeof noneP === "number" ? `(none ${formatPercent(noneP)})` : undefined;
+
+  const parts: string[] = [labelStyled];
+  let used = displayWidth(labelPlain);
+
+  // Reserve space for at least one skill token; include judge model when there's comfortable room.
+  if (modelPlain && used + 3 + displayWidth(modelPlain) + 14 <= width) {
+    parts.push(theme.fg("muted", modelPlain));
+    used += 3 + displayWidth(modelPlain);
+  }
+
+  const remainingForSkills = width - used - 3; // " · "
+  if (remainingForSkills <= 2) return truncateWidth(labelPlain, width);
+
+  const tokens = skills.map(skill => formatSkillToken(skill, noneP, theme));
+  const noneCells = nonePlain ? 1 + displayWidth(nonePlain) : 0;
+
+  // Try fitting all skills (plus optional "(none X%)"), falling back to fewer skills or truncating the first skill.
+  let chosen: typeof tokens = [];
+  let chosenCells = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    const add = (i === 0 ? 0 : 2) + displayWidth(tok.plain);
+    const moreCount = tokens.length - (i + 1);
+    const moreReserve = moreCount > 0 ? displayWidth(` +${moreCount}`) : 0;
+    if (chosenCells + add + moreReserve <= remainingForSkills) {
+      chosen.push(tok);
+      chosenCells += add;
+    } else {
+      break;
+    }
+  }
+
+  let skillSectionStyled: string;
+  let skillSectionCells: number;
+  if (chosen.length === 0) {
+    // Even the first skill didn't fit raw; truncate its name while keeping its % if possible.
+    const first = skills[0]!;
+    const pct = typeof first.p === "number" ? formatPercent(first.p) : undefined;
+    const pctReserve = pct ? 1 + displayWidth(pct) : 0;
+    const maxName = Math.max(1, remainingForSkills - pctReserve);
+    const fittedName = truncateWidth(first.name, maxName);
+    const styledName = theme.fg("accent", theme.bold(fittedName));
+    const styledPct = pct && typeof first.p === "number" && displayWidth(fittedName) + pctReserve <= remainingForSkills
+      ? ` ${theme.fg(scoreColor(first.p, noneP), pct)}`
+      : "";
+    skillSectionStyled = `${styledName}${styledPct}`;
+    skillSectionCells = displayWidth(fittedName) + (styledPct ? pctReserve : 0);
+  } else {
+    skillSectionStyled = chosen.map(t => t.styled).join(theme.fg("dim", ", "));
+    skillSectionCells = chosenCells;
+    const dropped = tokens.length - chosen.length;
+    if (dropped > 0) {
+      const more = ` +${dropped}`;
+      if (skillSectionCells + displayWidth(more) <= remainingForSkills) {
+        skillSectionStyled += theme.fg("dim", more);
+        skillSectionCells += displayWidth(more);
+      }
+    }
+  }
+
+  if (nonePlain && skillSectionCells + noneCells <= remainingForSkills) {
+    skillSectionStyled += ` ${theme.fg("dim", nonePlain)}`;
+  }
+
+  parts.push(skillSectionStyled);
+  return parts.join(sep);
+}
+
+function renderExpandedHeader(
+  width: number,
   judgeModel: string | undefined,
   noneP: number | undefined,
   theme: ExtensionTheme,
@@ -127,15 +220,14 @@ function renderHeader(
   let used = displayWidth(labelPlain);
   const parts = [label];
 
-  const nonePlain = expanded && typeof noneP === "number" ? `none ${formatPercent(noneP)}` : undefined;
+  const nonePlain = typeof noneP === "number" ? `none ${formatPercent(noneP)}` : undefined;
   const noneReserved = nonePlain ? 3 + displayWidth(nonePlain) : 0;
 
   if (judgeModel) {
-    const fullModel = expanded ? judgeModel : shortModelName(judgeModel);
     const available = width - used - 3 - noneReserved;
     if (available >= 6) {
-      const fitted = displayWidth(fullModel) <= available
-        ? fullModel
+      const fitted = displayWidth(judgeModel) <= available
+        ? judgeModel
         : displayWidth(shortModelName(judgeModel)) <= available
           ? shortModelName(judgeModel)
           : truncateWidth(shortModelName(judgeModel), available);
@@ -148,23 +240,6 @@ function renderHeader(
     parts.push(theme.fg("dim", nonePlain));
   }
   return parts.join(theme.fg("dim", " · "));
-}
-
-function renderSkillCompact(skill: HintSkillDetail, noneP: number | undefined, width: number, theme: ExtensionTheme): string {
-  const pct = typeof skill.p === "number" ? formatPercent(skill.p) : undefined;
-  const pctReserve = pct !== undefined ? 1 + displayWidth(pct) : 0;
-  const maxName = Math.max(4, width - 2 - pctReserve);
-  const fittedName = truncateWidth(skill.name, maxName);
-  const coloredName = theme.fg("accent", theme.bold(fittedName));
-  const coloredPct = pct !== undefined && typeof skill.p === "number"
-    ? ` ${theme.fg(scoreColor(skill.p, noneP), pct)}`
-    : "";
-  const prefixCells = 2 + displayWidth(fittedName) + pctReserve;
-  const desc = skill.description?.trim();
-  if (!desc) return `  ${coloredName}${coloredPct}`;
-  const remaining = width - prefixCells - 3; // " — "
-  if (remaining < 8) return `  ${coloredName}${coloredPct}`;
-  return `  ${coloredName}${coloredPct} ${theme.fg("dim", "—")} ${theme.fg("muted", truncateWidth(desc, remaining))}`;
 }
 
 function renderSkillExpanded(skill: HintSkillDetail, noneP: number | undefined, width: number, theme: ExtensionTheme): string[] {
@@ -203,15 +278,17 @@ export function renderSkillHint(
   const noneP = message.details?.noneP;
 
   return {
-    // Always return false: renderSkillHint emits multiple unbordered rows (header + 1-3 skills),
-    // whereas OMP's compact flag packs single-row outputs flush with zero blank separator.
-    isTranscriptBlockCompact: () => false,
+    // Collapsed renders a single inline row so OMP packs it tightly as a transient indicator;
+    // expanded renders a multi-row card with full provider/model, skill:// refs, and descriptions.
+    isTranscriptBlockCompact: () => !options.expanded,
     render(width: number): readonly string[] {
       const effectiveWidth = Math.max(24, width);
-      const rows = [renderHeader(effectiveWidth, options.expanded, judgeModel, noneP, theme)];
+      if (!options.expanded) {
+        return [renderInlineCompact(skills, effectiveWidth, judgeModel, noneP, theme)];
+      }
+      const rows = [renderExpandedHeader(effectiveWidth, judgeModel, noneP, theme)];
       for (const skill of skills) {
-        if (options.expanded) rows.push(...renderSkillExpanded(skill, noneP, effectiveWidth, theme));
-        else rows.push(renderSkillCompact(skill, noneP, effectiveWidth, theme));
+        rows.push(...renderSkillExpanded(skill, noneP, effectiveWidth, theme));
       }
       return rows;
     },

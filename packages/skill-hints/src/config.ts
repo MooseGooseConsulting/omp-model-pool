@@ -4,8 +4,10 @@ import { record } from "./host.js";
 
 type Matcher = (name: string) => boolean;
 
-// Measured on logged hints: most suggestions that went unread scored below this.
-export const DEFAULT_THRESHOLD = 0.8;
+// Calibrated for single-question `choice` (probabilities across all candidates + `none` sum to 1.0):
+// `threshold` gates total skill probability mass (`1 - noneP`), with `top.p > noneP`.
+export const DEFAULT_THRESHOLD = 0.6;
+export const DEFAULT_SUBAGENT_THRESHOLD = 0.75;
 export const DEFAULT_PREFILTER_LIMIT = 18;
 export const DEFAULT_CONTEXT_MAX_CHARS = 12_000;
 
@@ -49,7 +51,7 @@ const emptyConfig: ExclusionConfig = {
   exclude: [],
   matchers: [],
   threshold: DEFAULT_THRESHOLD,
-  subagentThreshold: 0.9,
+  subagentThreshold: DEFAULT_SUBAGENT_THRESHOLD,
   strictLeadModel: false,
   showScores: false,
   prefilterLimit: DEFAULT_PREFILTER_LIMIT,
@@ -90,7 +92,7 @@ function parse(text: string): ExclusionConfig {
   const {
     exclude = [],
     threshold = DEFAULT_THRESHOLD,
-    subagentThreshold = 0.9,
+    subagentThreshold = DEFAULT_SUBAGENT_THRESHOLD,
     judgeLeadModel,
     strictLeadModel = false,
     showScores = false,
