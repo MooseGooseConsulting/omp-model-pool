@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+set -eu
+
+echo "[pre-push] Running typecheck..."
+npm run typecheck
+
+echo "[pre-push] Running build and unit tests..."
+npm test

@@ -32,6 +32,43 @@ test("externalSkillPath redirects external skill reads and preserves selectors",
   assert.equal(externalSkillPath("skill://namespace/external", skills), undefined);
 });
 
+test("a skill whose name contains a slash is found by the longest catalog name", () => {
+  const directory = path.resolve(cwd, "skills", "docs-pdf");
+  const filePath = path.join(directory, "SKILL.md");
+  const names = new Map(catalog).set("docs/pdf", { name: "docs/pdf", description: "Docs PDFs", filePath, ref: `${filePath}:raw` });
+  const files = skillFiles(names, cwd);
+
+  // The namespaced skill itself, with and without SKILL.md and a selector.
+  for (const ref of ["skill://docs/pdf", "skill://docs/pdf/SKILL.md", "skill://docs/pdf:raw", "skill://docs/pdf/SKILL.md:1-20"]) {
+    assert.equal(skillBody(ref, files, cwd), "docs/pdf", ref);
+  }
+  // A plain name is unchanged. A plain name outside the catalog (a hidden skill, say) is still a skill read,
+  // as it was before namespaced names were handled.
+  assert.equal(skillBody("skill://pdf", files, cwd), "pdf");
+  assert.equal(skillBody("skill://docs", files, cwd), "docs");
+  assert.equal(skillBody("skill://hidden-skill", files, cwd), "hidden-skill");
+  assert.equal(skillBody("skill://hidden-skill/notes.md", files, cwd), undefined);
+  // A file inside a skill is not a load of the skill, but it still resolves to the skill for a redirect.
+  assert.equal(skillBody("skill://pdf/forms.md", files, cwd), undefined);
+  assert.equal(skillBody("skill://docs/pdf/forms.md", files, cwd), undefined);
+
+  const entries = [readCall("namespaced", "skill://docs/pdf"), readResult("namespaced"), readCall("inside", "skill://pdf/forms.md"), readResult("inside")];
+  assert.deepEqual(scanTranscript(entries, names, cwd).touches, [{ kind: "load", name: "docs/pdf", index: 1 }]);
+
+  // Redirects: the longest name wins, and a file inside a skill still maps to that skill's folder.
+  const external = new Map(names);
+  assert.equal(externalSkillPath("skill://docs/pdf", external), `${filePath}:raw`);
+  assert.equal(externalSkillPath("skill://docs/pdf/forms.md", external), path.join(directory, "forms.md"));
+  const plain = { name: "pdf", description: "PDFs", filePath: path.join(cwd, "skills", "pdf", "SKILL.md"), ref: "skill://pdf" };
+  assert.equal(externalSkillPath("skill://pdf/forms.md", new Map(external).set("pdf", { ...plain, ref: plain.filePath + ":raw" })), path.join(cwd, "skills", "pdf", "forms.md"));
+});
+
+test("a skill read is still seen after the skill leaves the catalog, when a hint named it", () => {
+  const hint = { type: "custom_message", id: "hint", customType: "skill-hint", details: { skills: [{ name: "gone/skill" }] } };
+  const { touches } = scanTranscript([hint, readCall("gone", "skill://gone/skill"), readResult("gone")], new Map(), cwd);
+  assert.deepEqual(touches, [{ kind: "hint", name: "gone/skill", index: 0 }, { kind: "load", name: "gone/skill", index: 2 }]);
+});
+
 function readCall(id, path) {
   return { type: "message", id, message: { role: "assistant", content: [{ type: "toolCall", id, name: "read", arguments: { path } }] } };
 }
