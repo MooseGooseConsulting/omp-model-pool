@@ -53,3 +53,16 @@ test("summarizeHintsLog handles older log lines without judgeId or wasHinted, an
   assert.equal(recent.totalHints, 1);
   assert.equal(recent.followed, 1);
 });
+
+test("summarizeHintsLog ignores a read whose judgment is outside the window", () => {
+  const log = [
+    line({ t: "2026-12-01T09:00:00.000Z", session: "s", event: "judge", judgeId: "old", hinted: ["tdd"], agent: main }),
+    line({ t: "2026-12-19T09:00:00.000Z", session: "s", event: "load", name: "tdd", judgeId: "old", wasHinted: true, agent: main }),
+    line({ t: "2026-12-19T10:00:00.000Z", session: "s", event: "judge", judgeId: "new", hinted: ["research"], agent: main }),
+    line({ t: "2026-12-19T10:00:05.000Z", session: "s", event: "load", name: "research", judgeId: "new", wasHinted: true, agent: main }),
+  ].join("\n");
+  const recent = summarizeHintsLog(log, Date.parse("2026-12-10T00:00:00.000Z"));
+  assert.equal(recent.totalHints, 1);
+  assert.equal(recent.followed, 1);
+  assert.equal(recent.acceptRate, 100);
+});

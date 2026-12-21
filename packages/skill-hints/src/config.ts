@@ -233,7 +233,7 @@ export function buildThresholdNotice(file: string, config: ExclusionConfig): Con
   if (!low.length) return undefined;
   const values = low.map(([key, value]) => `${key} ${value}`).join(" and ");
   return {
-    text: `Skill hints: ${values} in ${file} ${low.length > 1 ? "are" : "is"} low. Since 0.4.0 the threshold is the share all skills together must reach (1 minus the chance of "none"), not a per-skill score, and below about 0.9 it hints on roughly half of ordinary prompts. The defaults are ${DEFAULT_THRESHOLD} (your prompts) and ${DEFAULT_SUBAGENT_THRESHOLD} (subagents); remove the setting or raise it.`,
+    text: `Skill hints: ${values} in ${file} ${low.length > 1 ? "are" : "is"} low. Since 0.4.0 the threshold is the share all skills together must reach (1 minus the chance of "none"), not a per-skill score, and a low value hints far more often and mostly wrongly (at 0.6, on about half of ordinary prompts). The defaults are ${DEFAULT_THRESHOLD} (your prompts) and ${DEFAULT_SUBAGENT_THRESHOLD} (subagents); remove the setting or raise it.`,
     level: "warning",
   };
 }

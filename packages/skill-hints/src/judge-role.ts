@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 
-const THINKING_SUFFIX = /:(?:off|minimal|low|medium|high|xhigh)$/i;
+const THINKING_SUFFIX = /:(?:off|minimal|low|medium|high|xhigh|max)$/i;
 
 /**
  * The model set for the `judge` role: the `judge:` line under `modelRoles:` in OMP's config.yml. Only that line is
@@ -27,7 +27,9 @@ export function parseJudgeRole(text: string): string | undefined {
     const quoted = /^(["'])(.*)\1$/.exec(value);
     if (quoted) value = quoted[2]!;
     value = value.replace(THINKING_SUFFIX, "").trim();
-    return value || undefined;
+    // A pool or an alias names no single model, so no served model could match it: treat the judge as unknown.
+    if (!value.includes("/") || /^pool\//i.test(value)) return undefined;
+    return value;
   }
   return undefined;
 }

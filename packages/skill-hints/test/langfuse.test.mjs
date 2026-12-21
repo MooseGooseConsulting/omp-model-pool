@@ -34,7 +34,7 @@ test("buildLangfuseAttributes gates payload capture and postLangfuseScore reject
     host: "laptop-1",
     agentKind: "main",
     agentName: "main",
-    cwd: "C:\\_projects\\omp-model-pool",
+    cwd: "/work/omp-model-pool",
     threshold: 0.8,
     contextChars: 3400,
     requestText: "Check the docs",

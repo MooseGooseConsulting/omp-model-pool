@@ -42,10 +42,12 @@ test("a skill whose name contains a slash is found by the longest catalog name",
   for (const ref of ["skill://docs/pdf", "skill://docs/pdf/SKILL.md", "skill://docs/pdf:raw", "skill://docs/pdf/SKILL.md:1-20"]) {
     assert.equal(skillBody(ref, files, cwd), "docs/pdf", ref);
   }
-  // A plain name is unchanged, and a name that is only the start of a longer one is not that skill.
+  // A plain name is unchanged. A plain name outside the catalog (a hidden skill, say) is still a skill read,
+  // as it was before namespaced names were handled.
   assert.equal(skillBody("skill://pdf", files, cwd), "pdf");
-  assert.equal(skillBody("skill://docs", files, cwd), undefined);
-  assert.equal(skillBody("skill://unknown", files, cwd), undefined);
+  assert.equal(skillBody("skill://docs", files, cwd), "docs");
+  assert.equal(skillBody("skill://hidden-skill", files, cwd), "hidden-skill");
+  assert.equal(skillBody("skill://hidden-skill/notes.md", files, cwd), undefined);
   // A file inside a skill is not a load of the skill, but it still resolves to the skill for a redirect.
   assert.equal(skillBody("skill://pdf/forms.md", files, cwd), undefined);
   assert.equal(skillBody("skill://docs/pdf/forms.md", files, cwd), undefined);

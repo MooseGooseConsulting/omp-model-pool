@@ -30,7 +30,7 @@ The judge evaluates one `choice` question across the shortlisted skills plus an 
 { "threshold": 0.95, "subagentThreshold": 0.9, "exclude": ["grill-me"] }
 ```
 
-**The meaning of `threshold` changed in 0.4.0.** Before, it was a yes/no score for each skill on its own (default `0.8`). Now it is the share that all skills together must reach (`1 - p(none)`), so an old value such as `0.8` that used to be strict now lets hints through on about half of ordinary prompts. The extension does not change a value you set. When `threshold` or `subagentThreshold` in your config is below `0.85`, it shows one warning when a session starts (once per OMP process) saying so and naming the defaults; remove the setting to take the defaults, or raise it.
+**The meaning of `threshold` changed in 0.4.0.** Before, it was a yes/no score for each skill on its own (default `0.8`). Now it is the share that all skills together must reach (`1 - p(none)`), so an old value such as `0.8` that used to be strict is now loose: hints come far more often and are mostly wrong (at `0.6`, on about half of ordinary prompts). The extension does not change a value you set. When `threshold` or `subagentThreshold` in your config is below `0.85`, it shows one warning when a session starts (once per OMP process) saying so and naming the defaults; remove the setting to take the defaults, or raise it.
 
 ## Scores & TUI renderer
 
@@ -62,7 +62,7 @@ If neither `judgeLeadModel` nor a `judge` role can be found, the extension canno
 
 If five hint attempts in a row produce nothing (timeouts, errors, or answers discarded because a fallback judge answered), the extension shows one warning and logs a `judge-degraded` entry. The count is shared by the main agent and its subagents, since they use the same judge; if the fifth failure happens in a subagent that cannot show a warning, the next agent that can shows it. The warning says whether the latest failure was the judge or came before it (listing or shortlisting skills), and each `judge-failed` log entry carries the same `stage`. The warning repeats only after a judgment has worked again and five more attempts have failed.
 
-A hint has 2 seconds to be judged (`SKILL_HINTS_TIMEOUT_MS` changes that). OMP gives each judge model `judgment.attemptTimeoutMs` before it moves to the next one in the `judge` fallback chain, and that defaults to 3 seconds: longer than the hint budget, so a slow or failing first judge uses the whole budget and the fallback never answers. If you rely on a fallback judge, set the attempt timeout below the budget:
+A hint has 2 seconds to be judged (`SKILL_HINTS_TIMEOUT_MS` changes that). OMP gives each judge model `judgment.attemptTimeoutMs` before it moves to the next one in the `judge` fallback chain, and that defaults to 3 seconds: longer than the hint budget, so a slow or failing first judge uses the whole budget and the fallback never answers. A fallback judge's answer is discarded by default (see Judge model). If you want a fallback judge to be able to hint, set `strictLeadModel` to `false` and set the attempt timeout below the budget:
 
 ```
 omp config set judgment.attemptTimeoutMs 1000

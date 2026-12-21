@@ -65,7 +65,10 @@ export function skillBody(
   if (body.startsWith(SKILL_SCHEME)) {
     const names = new Set([...files.values(), ...extraNames]);
     const found = resolveSkillReference(body.slice(SKILL_SCHEME.length), candidate => names.has(candidate) ? candidate : undefined);
-    return found && (found.rest === "" || found.rest === "SKILL.md") ? found.name : undefined;
+    if (found) return found.rest === "" || found.rest === "SKILL.md" ? found.name : undefined;
+    // A skill outside the hint catalog (hidden, or with no description) is still a read worth tracking,
+    // so its instructions can be flagged when they fall out of context.
+    return /^([^/\\:]+)(?:\/SKILL\.md)?$/.exec(body.slice(SKILL_SCHEME.length))?.[1];
   }
   return files.get(normalizedPath(body, cwd, platform));
 }

@@ -46,3 +46,10 @@ test("the judge role reader follows the file and tolerates a missing one", t => 
   fs.rmSync(file);
   assert.equal(read(), undefined);
 });
+
+test("a max thinking suffix is stripped, and a pool or alias role counts as unknown", async () => {
+  const { parseJudgeRole } = await import("../dist/judge-role.js");
+  assert.equal(parseJudgeRole("modelRoles:\n  judge: openai/gpt-6-luna:max\n"), "openai/gpt-6-luna");
+  assert.equal(parseJudgeRole("modelRoles:\n  judge: pool/cheap-judges\n"), undefined);
+  assert.equal(parseJudgeRole("modelRoles:\n  judge: my-alias\n"), undefined);
+});

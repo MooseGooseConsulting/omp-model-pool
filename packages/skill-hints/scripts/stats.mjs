@@ -72,6 +72,8 @@ export function summarizeHintsLog(text, cutoffMs = 0) {
     } else if (entry.event === "load" && typeof entry.name === "string") {
       const name = entry.name;
       const hintedSet = entry.judgeId ? judgesById.get(entry.judgeId) : undefined;
+      // A read whose judgment is outside the window (or rotated out of the log) belongs to neither count.
+      if (entry.judgeId && !hintedSet) continue;
       const wasHinted = typeof entry.wasHinted === "boolean"
         ? entry.wasHinted
         : hintedSet?.has(name) ?? hintedByAgent.get(agentKey(entry))?.has(name) ?? false;

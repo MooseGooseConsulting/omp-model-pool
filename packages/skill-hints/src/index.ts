@@ -60,6 +60,9 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
   const failures = createFailureTracker(FAILURE_STREAK_LIMIT);
   const substitutionLogged = new Set<string>();
   const pendingBySession = new Map<string, PendingTurn>();
+  // The last prompt judged in each session. The single-slot memo can be taken over by another session or a
+  // subagent between two attempts, so a retry is recognised per session.
+  const lastPromptBySession = new Map<string, string>();
   let thresholdNoticeShown = false;
   let leadNoticeShown = false;
 
@@ -161,7 +164,8 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
     const initialSettings = config.read();
     // A retry of the same prompt reuses its judgment, so its hint is not finished yet: scoring it "unread" now
     // would stand even if the skill is read on the retry.
-    const sameTurnRetry = memo?.sessionId === sessionId && memo.prompt === prompt;
+    const sameTurnRetry = lastPromptBySession.get(sessionId) === prompt && pendingBySession.has(sessionId);
+    lastPromptBySession.set(sessionId, prompt);
     if (!sameTurnRetry) void flushUnfollowedHints(sessionId, initialSettings.langfuseScores);
     const promptInfo = promptFields(prompt);
     if (ctx.agent.kind !== "main" && !initialSettings.subagents) {
