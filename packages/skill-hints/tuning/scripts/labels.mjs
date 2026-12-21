@@ -30,5 +30,8 @@ if (process.argv[1].endsWith("labels.mjs")) {
     }
     key.push({ id: c.id, kind: c.kind, heldOut: c.heldOut, universe, labels: per, cls, recordedPositives: c.recorded.positives, recordedContaminated: c.recorded.contaminated });
   }
+  // A case a labeller did not answer would otherwise count as that labeller saying "no skill applies".
+  const short = key.filter(k => Object.values(k.labels).some(l => !l)).length;
+  if (short && !process.argv.includes("--allow-missing")) throw new Error(`${short} of ${key.length} cases are missing a labeller's answer; rerun the labellers, or pass --allow-missing to write the key anyway`);
   writeJsonl(`${ROOT}/data/labels.jsonl`, key); console.log(JSON.stringify({ coverage: cov, bad }));
 }

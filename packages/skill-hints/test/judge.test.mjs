@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as path from "node:path";
 import test from "node:test";
-import { buildRequest, clipPrompt, createFailureTracker, formatPercent, hintMessage, invokedSkill, isValidSpanContext, leadModelOutcome, namedSkillsInPrompt, noneOptionKey, pick, servedLeadModel, shortenDescription, wellFormed } from "../dist/judge.js";
+import { buildRequest, clipPrompt, createFailureTracker, formatPercent, hintMessage, invokedSkill, isValidSpanContext, leadModelOutcome, noneOptionKey, pick, servedLeadModel, shortenDescription, skillsNamedInPrompt, wellFormed } from "../dist/judge.js";
 
 function candidate(name, description = `Instructions for ${name}`) {
   return { name, description, filePath: `/skills/${name}/SKILL.md`, ref: `skill://${name}` };
@@ -20,10 +20,16 @@ test("invokedSkill recognizes only the leading explicit OMP invocation header", 
   assert.equal(invokedSkill(`Example:\n${header}\n\nBody`), undefined);
 });
 
-test("namedSkillsInPrompt detects explicit skill:// references case-insensitively", () => {
-  assert.deepEqual([...namedSkillsInPrompt("First read skill://domain-modeling and `skill://Code-Review/SKILL.md`.")], ["domain-modeling", "code-review"]);
-  assert.deepEqual([...namedSkillsInPrompt("skill://research:raw please")], ["research"]);
-  assert.deepEqual([...namedSkillsInPrompt("No skills named here.")], []);
+test("skillsNamedInPrompt matches skill:// references to catalog names, including namespaced ones", () => {
+  const names = ["domain-modeling", "Code-Review", "research", "docs", "docs/pdf", "pdf"];
+  assert.deepEqual([...skillsNamedInPrompt("First read skill://domain-modeling and `skill://code-review/SKILL.md`.", names)], ["domain-modeling", "Code-Review"]);
+  assert.deepEqual([...skillsNamedInPrompt("skill://research:raw please", names)], ["research"]);
+  // A namespaced skill is not mistaken for its namespace, and a file inside a skill still names the skill.
+  assert.deepEqual([...skillsNamedInPrompt("use skill://docs/pdf here", names)], ["docs/pdf"]);
+  assert.deepEqual([...skillsNamedInPrompt("see (skill://docs/pdf/forms.md)", names)], ["docs/pdf"]);
+  assert.deepEqual([...skillsNamedInPrompt("see skill://pdf/forms.md and skill://docs/", names)], ["pdf", "docs"]);
+  assert.deepEqual([...skillsNamedInPrompt("skill://not-installed and no others", names)], []);
+  assert.deepEqual([...skillsNamedInPrompt("No skills named here.", names)], []);
 });
 
 test("buildRequest builds a single choice question capped at 255 options with collision-safe none key", () => {
@@ -144,6 +150,10 @@ test("clipPrompt, shortenDescription, and failure tracker enforce boundaries", (
   assert.equal(cut.state.context, "ctx \uFFFD");
   assert.equal(shortenDescription("x".repeat(400)), "x".repeat(400));
   assert.equal(shortenDescription("x".repeat(1200)), `${"x".repeat(999)}…`);
+  // Runs of whitespace collapse, and a long description is cut at the last word boundary before the limit.
+  assert.equal(shortenDescription("  Use   when\n\tneeded.  "), "Use when needed.");
+  const worded = `${"word ".repeat(199)}tail-that-crosses-the-limit and more`;
+  assert.equal(shortenDescription(worded), `${"word ".repeat(199).trimEnd()}…`);
 
   const tracker = createFailureTracker(2);
   assert.equal(tracker.failure(), false);

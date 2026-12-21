@@ -282,15 +282,17 @@ export function renderSkillHint(
     // expanded renders a multi-row card with full provider/model, skill:// refs, and descriptions.
     isTranscriptBlockCompact: () => !options.expanded,
     render(width: number): readonly string[] {
+      // The layout needs 24 cells. In anything narrower, lay out at 24 and cut each row, unstyled, to fit.
       const effectiveWidth = Math.max(24, width);
+      const fit = (rows: string[]) => width >= 24 ? rows : rows.map(row => truncateWidth(row.replace(/\x1b\[[0-9;]*m/g, ""), Math.max(1, width)));
       if (!options.expanded) {
-        return [renderInlineCompact(skills, effectiveWidth, judgeModel, noneP, theme)];
+        return fit([renderInlineCompact(skills, effectiveWidth, judgeModel, noneP, theme)]);
       }
       const rows = [renderExpandedHeader(effectiveWidth, judgeModel, noneP, theme)];
       for (const skill of skills) {
         rows.push(...renderSkillExpanded(skill, noneP, effectiveWidth, theme));
       }
-      return rows;
+      return fit(rows);
     },
   };
 }

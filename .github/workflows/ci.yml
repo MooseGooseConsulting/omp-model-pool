@@ -15,10 +15,17 @@ permissions:
   contents: read
 
 jobs:
-  # Local typecheck + unit tests run fast in scripts/hooks/pre-push before push;
-  # CI runs one lean Ubuntu job for clean install + real-OMP E2E verification.
+  # scripts/hooks/pre-push runs typecheck and unit tests before a push. CI repeats the unit
+  # tests from a clean install on Linux and Windows, because the packages have Windows-only
+  # code paths and tests, and runs the real-OMP E2E on Linux only.
   build-test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,6 +42,7 @@ jobs:
         run: npm test
       - name: Fetch the latest OMP release for E2E
         id: omp
+        if: matrix.os == 'ubuntu-latest'
         env:
           GH_TOKEN: ${{ github.token }}
         # Machines run the newest OMP (update.auto), so E2E runs against it too
@@ -50,14 +58,15 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "E2E ran against OMP $tag" >> "$GITHUB_STEP_SUMMARY"
       - name: E2E against real OMP (loopback fixture)
+        if: matrix.os == 'ubuntu-latest'
         run: |
           npm install --global bun@1.4.4
           npm run test:e2e
         env:
           OMP_BIN: ${{ runner.temp }}/omp-linux-x64
 
-  # Only this job can write issues; the test job, which runs repository code and
-  # the downloaded OMP, keeps a read-only token.
+  # Only this job can write issues; the test jobs, which run repository code and
+  # the downloaded OMP, keep a read-only token.
   report-daily-failure:
     needs: build-test
     if: failure() && github.event_name == 'schedule'

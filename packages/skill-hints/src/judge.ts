@@ -22,21 +22,35 @@ export function invokedSkill(prompt: string): string | undefined {
   return /^\[IMPORTANT: User invoked the "([^"\r\n]+)" skill; follow its instructions\. Full skill below\.\]\r?\n\r?\n/.exec(prompt)?.[1];
 }
 
-/** Skill names explicitly referenced via `skill://<name>` in the prompt (case-folded to lowercase). */
-export function namedSkillsInPrompt(prompt: string): Set<string> {
-  const found = new Set<string>();
-  const pattern = /(?:^|[\s(`"'[<])skill:\/\/([^/\s:;,)"'`\]>]+)/gi;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(prompt)) !== null) {
-    const name = match[1]?.trim().toLowerCase();
-    if (name) found.add(name);
-  }
-  return found;
-}
-
 /** Replaces half of a split character (a lone UTF-16 surrogate) left behind when text is cut by length. */
 export function wellFormed(text: string): string {
   return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+}
+
+/**
+ * Catalog skills the prompt names as `skill://<name>`. A skill name can contain "/" (`docs/pdf`), and a reference
+ * can continue into a file inside the skill (`skill://pdf/forms.md`), so each reference is matched to the longest
+ * catalog name it equals or starts with.
+ */
+export function skillsNamedInPrompt(prompt: string, names: Iterable<string>): Set<string> {
+  const byLower = new Map<string, string>();
+  for (const name of names) byLower.set(name.toLowerCase(), name);
+  const found = new Set<string>();
+  const pattern = /(?:^|[\s(`"'[<])skill:\/\/([^\s:;,)"'`\]>]+)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(prompt)) !== null) {
+    let reference = match[1]!.toLowerCase().replace(/\/+$/, "");
+    while (reference) {
+      const name = byLower.get(reference);
+      if (name !== undefined) {
+        found.add(name);
+        break;
+      }
+      const slash = reference.lastIndexOf("/");
+      reference = slash === -1 ? "" : reference.slice(0, slash);
+    }
+  }
+  return found;
 }
 
 /** The part of a prompt the judge sees: all of it, or the head and tail of a long one. */

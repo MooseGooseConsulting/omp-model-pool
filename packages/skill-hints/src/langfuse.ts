@@ -11,6 +11,8 @@ export interface LangfuseTarget {
 }
 
 export interface LangfuseScoreInput {
+  /** Langfuse replaces a score that has the same id, so a repeated or corrected score does not pile up. */
+  id?: string;
   traceId: string;
   observationId?: string;
   name: "hint_followed" | "missed_hint";
@@ -180,6 +182,7 @@ export async function postLangfuseScore(
         Authorization: target.authHeader,
       },
       body: JSON.stringify({
+        ...(score.id ? { id: score.id } : {}),
         traceId: score.traceId,
         ...(score.observationId ? { observationId: score.observationId } : {}),
         name: score.name,

@@ -49,6 +49,15 @@ test("every collapsed and expanded row fits width strictly, including headers an
     }
   }
 
+  // Narrower than the layout's minimum: every row is still cut to the width given.
+  for (const expanded of [false, true]) {
+    for (const width of [8, 20, 23]) {
+      for (const row of renderSkillHint(message, { expanded }, ansiTheme).render(width)) {
+        assert.ok(displayWidth(row) <= width, `expanded=${expanded} width=${width} overflowed: "${row}"`);
+      }
+    }
+  }
+
   // Verify expected content at normal width (80 cols)
   const collapsed = renderSkillHint(message, { expanded: false }, ansiTheme).render(80).map(stripAnsi);
   assert.deepEqual(collapsed, ["skill-hint · clef-flash · firecrawl-research 48%, 要約-summary 44% (none 6%)"]);

@@ -6,7 +6,7 @@ import { createCandidateSource, type Candidate } from "./candidates.js";
 import { buildConfigNotice, createConfigReader, isExcluded, splitCandidates, type ConfigNotice } from "./config.js";
 import { buildDigest } from "./digest.js";
 import { record, type CustomMessage, type ExtensionAPI, type ExtensionContext, type JudgeRequest, type JudgmentModule, type SpanContext } from "./host.js";
-import { askJudge, buildRequest, clipPrompt, createFailureTracker, formatScore, hintMessage, invokedSkill, leadModelOutcome, namedSkillsInPrompt, pick, type SpanAttributes } from "./judge.js";
+import { askJudge, buildRequest, clipPrompt, createFailureTracker, formatScore, hintMessage, invokedSkill, leadModelOutcome, skillsNamedInPrompt, pick, type SpanAttributes } from "./judge.js";
 import { buildLangfuseAttributes, loadOtelEnv, postLangfuseScore, resolveLangfuseTarget, shouldCapturePayload } from "./langfuse.js";
 import { createLog } from "./log.js";
 import { prefilterCandidates } from "./prefilter.js";
@@ -60,6 +60,10 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
     writeLog(sessionId, event, { host, ...fields, agent: { kind, name, id, ...(parentId === undefined ? {} : { parentId }) } });
   }
 
+  // One hint has one "followed" score. A retried prompt reuses its judgment, so the same hint can be scored
+  // unread and later read; the shared id makes the later score replace the earlier one.
+  const followedScoreId = (spanId: string, skillName: string) => `skill-hints:hint_followed:${spanId}:${skillName}`;
+
   async function flushUnfollowedHints(sessionId: string, langfuseEnabled: boolean, awaitPosts = false) {
     const previous = pendingBySession.get(sessionId);
     if (!previous) return;
@@ -71,6 +75,7 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
     for (const skillName of previous.hinted) {
       if (previous.loaded.has(skillName)) continue;
       posts.push(postLangfuseScore({
+        id: followedScoreId(previous.spanContext.spanId, skillName),
         traceId: previous.spanContext.traceId,
         observationId: previous.spanContext.spanId,
         name: "hint_followed",
@@ -163,10 +168,10 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
       for (const touch of touches) {
         if (touch.index >= contextStart) visible.add(touch.name);
       }
-      const namedInPrompt = namedSkillsInPrompt(prompt);
+      const namedInPrompt = skillsNamedInPrompt(prompt, catalog.keys());
       const remaining: Candidate[] = [];
       for (const skill of catalog.values()) {
-        if (visible.has(skill.name) || namedInPrompt.has(skill.name.toLowerCase())) inContext.push(skill.name);
+        if (visible.has(skill.name) || namedInPrompt.has(skill.name)) inContext.push(skill.name);
         else remaining.push(skill);
       }
       fields.prefilterCandidates = remaining.length;
@@ -470,6 +475,7 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
       if (!target || !pending.spanContext) continue;
       if (wasHinted) {
         void postLangfuseScore({
+          id: followedScoreId(pending.spanContext.spanId, name),
           traceId: pending.spanContext.traceId,
           observationId: pending.spanContext.spanId,
           name: "hint_followed",

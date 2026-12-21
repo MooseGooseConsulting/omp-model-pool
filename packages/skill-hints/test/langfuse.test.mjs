@@ -67,4 +67,13 @@ test("buildLangfuseAttributes gates payload capture and postLangfuseScore reject
   assert.equal(ok, true);
   assert.equal(sent.url, "https://langfuse.example/api/public/scores");
   assert.equal(JSON.parse(sent.init.body).name, "hint_followed");
+  assert.equal("id" in JSON.parse(sent.init.body), false);
+
+  // A score sent with an id carries it, so Langfuse replaces an earlier score for the same hint.
+  await postLangfuseScore(
+    { id: "skill-hints:hint_followed:00f067aa0ba902b7:research", traceId: "4bf92f3577b34da6a3ce929d0e0e4736", observationId: "00f067aa0ba902b7", name: "hint_followed", value: 0 },
+    { baseUrl: "https://langfuse.example", authHeader: "Basic xyz" },
+    async (url, init) => { sent = { url, init }; return { ok: true }; },
+  );
+  assert.equal(JSON.parse(sent.init.body).id, "skill-hints:hint_followed:00f067aa0ba902b7:research");
 });

@@ -36,4 +36,4 @@ All paths are relative to this folder.
 | `scripts/sensitivity.mjs`, `agreement.mjs` | Scoring under four answer keys; labeller agreement |
 | `catalog-ext/index.ts` | Throw-away OMP extension that writes the active skills to a file |
 
-Two small edits were made to the scripts after the run, neither to how anything is chosen or scored: absolute paths were replaced with the home folder and this folder, and a comment naming a private secret store was reworded.
+Three small edits were made to the scripts after the run, none to how anything is chosen or scored: absolute paths were replaced with the home folder and this folder; a comment naming a private secret store was reworded; and, after code review, `labels.mjs` now stops when a labeller has not answered every case, where before it would have counted the gap as "no skill applies". In the recorded run all three labellers answered all 269 cases, so the answer key is unaffected.
