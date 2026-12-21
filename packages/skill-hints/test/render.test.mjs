@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { displayWidth, renderSkillHint } from "../dist/render.js";
+
+// Use realistic ANSI SGR wrappers so width checks prove ANSI sequences don't affect visible cells.
+const ansiTheme = {
+  fg(color, text) {
+    return `\x1b[38;5;${color.length}m${text}\x1b[0m`;
+  },
+  bold(text) {
+    return `\x1b[1m${text}\x1b[22m`;
+  },
+};
+
+const stripAnsi = text => text.replace(/\x1b\[[0-9;]*m/g, "");
+
+test("renderSkillHint returns undefined when skills are missing or empty", () => {
+  assert.equal(renderSkillHint({ customType: "skill-hint", content: "x" }, { expanded: false }, ansiTheme), undefined);
+  assert.equal(renderSkillHint({ customType: "skill-hint", content: "x", details: { skills: [] } }, { expanded: false }, ansiTheme), undefined);
+});
+
+test("every collapsed and expanded row fits width strictly, including headers and CJK wide characters", () => {
+  const message = {
+    customType: "skill-hint",
+    content: "Optional skill pointers...",
+    details: {
+      judgeModel: "cloudflare-workers-ai/@cf/cloudflare/clef-flash",
+      noneP: 0.06,
+      skills: [
+        { name: "firecrawl-research", ref: "skill://firecrawl-research", p: 0.48, description: "Use Firecrawl to search and scrape primary docs thoroughly." },
+        { name: "要約-summary", ref: "skill://要約-summary", p: 0.44, description: "日本語の長文ドキュメントを簡潔に要約するスキルです。" },
+      ],
+    },
+  };
+
+  for (const expanded of [false, true]) {
+    const view = renderSkillHint(message, { expanded }, ansiTheme);
+    assert.ok(view);
+    assert.equal(view.isTranscriptBlockCompact(), false);
+    for (const width of [32, 48, 80, 120]) {
+      const rows = view.render(width);
+      assert.ok(rows.length >= 3);
+      for (const row of rows) {
+        const plain = stripAnsi(row);
+        assert.ok(displayWidth(plain) <= width, `expanded=${expanded} width=${width} overflowed (${displayWidth(plain)}): "${plain}"`);
+      }
+    }
+  }
+
+  // Verify expected content at normal width (80 cols)
+  const collapsed = renderSkillHint(message, { expanded: false }, ansiTheme).render(80).map(stripAnsi);
+  assert.equal(collapsed[0], "skill-hint · clef-flash");
+  assert.match(collapsed[1], /^  firecrawl-research 48% — Use Firecrawl/);
+
+  const expanded = renderSkillHint(message, { expanded: true }, ansiTheme).render(80).map(stripAnsi);
+  assert.equal(expanded[0], "skill-hint · cloudflare-workers-ai/@cf/cloudflare/clef-flash · none 6%");
+  assert.equal(expanded[1], "  firecrawl-research 48% · skill://firecrawl-research");
+});

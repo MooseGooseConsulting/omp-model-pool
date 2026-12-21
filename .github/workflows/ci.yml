@@ -15,35 +15,26 @@ permissions:
   contents: read
 
 jobs:
+  # Local typecheck + unit tests run fast in scripts/hooks/pre-push before push;
+  # CI runs one lean Ubuntu job for clean install + real-OMP E2E verification.
   build-test:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-latest
-          - windows-latest
-        node-version:
-          - 24
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Node.js ${{ matrix.node-version }}
+      - name: Set up Node.js 24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: 24
           cache: npm
       - name: Install dependencies
         run: npm ci
-      - name: Typecheck
-        run: npm run typecheck
-      - name: Test
+      - name: Build and unit tests
         run: npm test
       - name: Fetch the latest OMP release for E2E
         id: omp
-        if: matrix.os == 'ubuntu-latest' && matrix.node-version == 24
         env:
           GH_TOKEN: ${{ github.token }}
         # Machines run the newest OMP (update.auto), so E2E runs against it too
@@ -59,15 +50,14 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "E2E ran against OMP $tag" >> "$GITHUB_STEP_SUMMARY"
       - name: E2E against real OMP (loopback fixture)
-        if: matrix.os == 'ubuntu-latest' && matrix.node-version == 24
         run: |
           npm install --global bun@1.4.4
           npm run test:e2e
         env:
           OMP_BIN: ${{ runner.temp }}/omp-linux-x64
 
-  # Only this job can write issues; the test jobs, which run repository code and
-  # the downloaded OMP, keep a read-only token.
+  # Only this job can write issues; the test job, which runs repository code and
+  # the downloaded OMP, keeps a read-only token.
   report-daily-failure:
     needs: build-test
     if: failure() && github.event_name == 'schedule'

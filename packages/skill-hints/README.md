@@ -24,15 +24,15 @@ You can still invoke excluded skills yourself.
 
 ## Match threshold
 
-A skill is suggested when the judge scores it at the threshold or higher (three skills at most). Main-chat prompts and subagent prompts have separate bars: `threshold` applies to your own prompts (default `0.8`), and `subagentThreshold` applies to prompts handed to subagents (default `0.9`). Set either one to a number above 0 and at most 1:
+The judge evaluates one `choice` question across the shortlisted skills plus an explicit `"none"` option (so every skill competes against `"none"` in a single probability distribution summing to 1). Hints fire when `1 - p(none)` reaches the threshold — picking the single winning skill when it clears the threshold on its own, or up to three skills (each at least `0.25` and above `p(none)`) when probability splits across closely related skills. Main-chat prompts and subagent prompts have separate bars: `threshold` applies to your own prompts (default `0.8`), and `subagentThreshold` applies to prompts handed to subagents (default `0.9`). Set either one to a number above 0 and at most 1:
 
 ```json
 { "threshold": 0.9, "subagentThreshold": 0.95, "exclude": ["grill-me"] }
 ```
 
-## Scores in hints
+## Scores & TUI renderer
 
-By default a hint describes each match in plain words — strong or possible — instead of showing the judge's number. Set `showScores` to `true` to show the numeric score next to each skill instead:
+A custom TUI renderer (`skill-hint`) always shows the serving judge model and each skill's exact percentage (plus `none %` and full `provider/model` when expanded) in your terminal, while keeping the agent-facing `message.content` clean and unbiased by default. Set `showScores` to `true` only if you also want the percentage included inside the text sent to the agent:
 
 ```json
 { "showScores": true }
@@ -68,7 +68,7 @@ omp config set judgment.attemptTimeoutMs 1000
 
 ## Prefilter
 
-Before the judge runs, the remaining candidates are narrowed with a quick BM25 keyword ranking of your prompt — plus the conversation digest, when one is included — against each skill's name and description. The default shortlist is 12: when more than 12 candidates remain, only the top 12 with a positive lexical match reach the judge, while a catalog at or under the limit is judged in full. If nothing matches lexically, every remaining candidate is sent instead, so an unusual prompt still gets a full judge pass. Set `prefilterLimit` to a different shortlist size (0 to 100), or to `0` to turn the prefilter off and judge every candidate:
+Before the judge runs, skills already explicitly referenced as `skill://<name>` in the prompt are skipped, and the remaining candidates are narrowed with a quick BM25 keyword ranking of your prompt — plus the conversation digest, when one is included — against each skill's name and description. The default shortlist is 18: when more than 18 candidates remain, only the top 18 with a positive lexical match reach the judge, while a catalog at or under the limit is judged in full. If nothing matches lexically, every remaining candidate is sent instead, so an unusual prompt still gets a full judge pass. Set `prefilterLimit` to a different shortlist size (0 to 100), or to `0` to turn the prefilter off and judge every candidate:
 
 ```json
 { "prefilterLimit": 0 }
@@ -94,10 +94,20 @@ This scans ancestor `.agents/skills` directories and `~/.claude/skills` recursiv
 
 ## What the judge sees
 
-The judge receives your current prompt, the shortlisted candidate skills' descriptions, and by default a digest of the recent conversation still in context. The digest includes up to two previous user messages (300 characters each), the latest assistant turn's last 12 tool names and intent labels, and the last 400 characters of its final reply. It omits tool arguments, tool results, and thinking, and is capped at 2,500 characters. The judge uses it to understand the current prompt, not to suggest skills for work already finished.
+The judge receives your current prompt, the shortlisted candidate skills' descriptions inside a single `choice` question (competing against `"none"`), and by default a multi-turn digest of the recent conversation still in context. The digest covers up to eight recent turns (user prompts and assistant replies up to 1,500 characters each, plus up to 12 tool names and intent labels on the latest turn and 4 on older turns), omits tool arguments, tool results, and thinking, and is capped at `contextMaxChars` (default `12000`, up to `40000`). The judge uses it to understand the current prompt, not to suggest skills for work already finished.
 
-To send only the prompt and skill descriptions, set `context` to `false` in `<agentDir>/skill-hints/config.json`:
+To adjust the context budget or send only the prompt and skill descriptions:
 
+```json
+{ "contextMaxChars": 16000 }
+```
 ```json
 { "context": false }
 ```
+
+## Langfuse observability
+
+When `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` points at a Langfuse OTLP endpoint (with `OTEL_EXPORTER_OTLP_TRACES_HEADERS`), every `judgment` span is tagged with `skill-hints`, `agent:main`/`agent:sub`, `hinted`/`no-hint`, and `host:<hostname>`, plus metadata (`host`, `cwd`, `threshold`, `noneP`, `confidence`, `topSkill`, `topScore`).
+
+- `telemetryPayload`: `"auto"` (default, follows `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`), `"full"`, or `"none"` — controls whether JSON `langfuse.observation.input` and `langfuse.observation.output` are attached to the span.
+- `langfuseScores`: `true` (default) — posts fire-and-forget `hint_followed` (`1` when loaded, `0` when unread by the next turn) and `missed_hint` (`1` when an unhinted skill is loaded) scores to `/api/public/scores`. No-ops silently when Langfuse is not configured.
