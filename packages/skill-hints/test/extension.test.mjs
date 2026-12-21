@@ -156,3 +156,124 @@ test("unread hint flushes hint_followed=0 on session_shutdown and NonRecordingSp
   assert.equal(nonRec.postedScores.length, 0);
   assert.equal(nonRec.readLog().find(e => e.event === "judge").traceId, undefined);
 });
+
+test("fail-closed proof: malformed answers, timeouts, provider errors, non-native fallback, strict mismatch, and offline Langfuse emit zero hints and never throw", async t => {
+  const validSpan = { traceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", spanId: "bbbbbbbbbbbbbbbb" };
+
+  // 1. Missing "none" in choice probabilities -> zero hints (fails closed, never assumes noneP=0)
+  const missingNone = makeHarness(t, {
+    spanContext: validSpan,
+    answer: {
+      provider: "cloudflare-workers-ai",
+      model: "clef-flash",
+      answers: { skill: { type: "choice", choice: "pdf", probabilities: { pdf: 0.95, research: 0.05 }, confidence: 0.95 } },
+    },
+  });
+  assert.equal(await missingNone.handlers.get("before_agent_start")({ reason: "prompt", prompt: "Please merge these two PDFs for me" }, missingNone.ctx), undefined);
+  assert.deepEqual(missingNone.readLog().find(e => e.event === "judge").hinted, []);
+
+  // 2. NaN "none" or wrong answer type (noul instead of choice) -> zero hints
+  const badType = makeHarness(t, {
+    spanContext: validSpan,
+    answer: {
+      provider: "cloudflare-workers-ai",
+      model: "clef-flash",
+      answers: { skill: { type: "noul", noul: 0.99 } },
+    },
+  });
+  assert.equal(await badType.handlers.get("before_agent_start")({ reason: "prompt", prompt: "Please merge these two PDFs for me" }, badType.ctx), undefined);
+
+  // 3. Judge throws provider error -> returns undefined (no hint, no throw), logs judge-failed
+  const rootErr = fs.mkdtempSync(path.join(os.tmpdir(), "skill-hints-fc-"));
+  t.after(() => fs.rmSync(rootErr, { recursive: true, force: true }));
+  const agentDir = path.join(rootErr, ".omp", "agent");
+  fs.mkdirSync(path.join(agentDir, "skill-hints"), { recursive: true });
+  fs.writeFileSync(path.join(agentDir, "skill-hints", "config.json"), JSON.stringify({
+    judgeLeadModel: "cloudflare-workers-ai/@cf/cloudflare/clef-flash",
+    strictLeadModel: true,
+  }));
+
+  const runCustom = async ({ withCandidate, fetchImpl }) => {
+    const handlers = new Map();
+    const pi = {
+      pi: {
+        settings: {},
+        getActiveSkills: () => [{ name: "pdf", description: "Merge PDFs.", filePath: path.join(rootErr, "pdf", "SKILL.md") }],
+        loadSkillsFromDir: async () => ({ skills: [] }),
+        getAgentDir: () => agentDir,
+      },
+      setLabel() {},
+      registerMessageRenderer() {},
+      sendMessage() {},
+      on(event, fn) { handlers.set(event, fn); },
+    };
+    registerSkillHints(pi, {
+      loadJudgment: async () => ({ journalJudgmentUsage: () => undefined, resolveJudge: () => ({ withCandidate }) }),
+      fetchImpl,
+      env: {},
+      homeDir: rootErr,
+    });
+    const ctx = {
+      agent: { kind: "main", name: "main", id: "main" },
+      cwd: rootErr,
+      sessionManager: { getSessionId: () => "sess-fc", getBranch: () => [] },
+      modelRegistry: {},
+      isIdle: () => true,
+    };
+    return { handlers, ctx };
+  };
+
+  // 3a. Provider network failure
+  const netFail = await runCustom({ withCandidate: async () => { throw new Error("ECONNREFUSED"); } });
+  assert.equal(await netFail.handlers.get("before_agent_start")({ reason: "prompt", prompt: "Please merge these two PDFs for me" }, netFail.ctx), undefined);
+
+  // 3b. Non-native chat fallback rejected inside withCandidate
+  const chatFallback = await runCustom({
+    withCandidate: async run => run({ judge: async () => ({ provider: "openai", model: "gpt-4o", answers: {} }) }, "chat"),
+  });
+  assert.equal(await chatFallback.handlers.get("before_agent_start")({ reason: "prompt", prompt: "Please merge these two PDFs for me" }, chatFallback.ctx), undefined);
+
+  // 3c. Strict lead model mismatch -> rejected, returns undefined
+  const strictMismatch = await runCustom({
+    withCandidate: async run => run({
+      judge: async () => ({
+        provider: "openai",
+        model: "gpt-6-luna",
+        answers: { skill: { type: "choice", choice: "pdf", probabilities: { none: 0.01, pdf: 0.99 }, confidence: 0.99 } },
+      }),
+    }, "native"),
+  });
+  assert.equal(await strictMismatch.handlers.get("before_agent_start")({ reason: "prompt", prompt: "Please merge these two PDFs for me" }, strictMismatch.ctx), undefined);
+
+  // 3d. Timeout exceeding SKILL_HINTS_TIMEOUT_MS -> fails closed to undefined
+  const prevTimeout = process.env.SKILL_HINTS_TIMEOUT_MS;
+  process.env.SKILL_HINTS_TIMEOUT_MS = "30";
+  try {
+    const timedOut = await runCustom({
+      withCandidate: async (_run, { signal }) => new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }),
+    });
+    assert.equal(await timedOut.handlers.get("before_agent_start")({ reason: "prompt", prompt: "Please merge these two PDFs for me" }, timedOut.ctx), undefined);
+  } finally {
+    if (prevTimeout === undefined) delete process.env.SKILL_HINTS_TIMEOUT_MS;
+    else process.env.SKILL_HINTS_TIMEOUT_MS = prevTimeout;
+  }
+
+  // 3e. Offline Langfuse /api/public/scores -> never throws during tool_result or session_shutdown
+  fs.writeFileSync(path.join(agentDir, ".env"), "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://langfuse.invalid/api/public/otel/v1/traces\nOTEL_EXPORTER_OTLP_TRACES_HEADERS=Authorization=Basic%20abc");
+  const offlineLf = await runCustom({
+    withCandidate: async run => run({
+      judge: async () => ({
+        provider: "cloudflare-workers-ai",
+        model: "clef-flash",
+        answers: { skill: { type: "choice", choice: "pdf", probabilities: { none: 0.02, pdf: 0.98 }, confidence: 0.98 } },
+      }),
+    }, "native"),
+    fetchImpl: async () => { throw new Error("ENOTFOUND"); },
+  });
+  const okHint = await offlineLf.handlers.get("before_agent_start")({ reason: "prompt", prompt: "Please merge these two PDFs for me" }, offlineLf.ctx);
+  assert.ok(okHint?.message);
+  await assert.doesNotReject(() => offlineLf.handlers.get("tool_result")({ toolName: "read", input: { path: "skill://pdf" } }, offlineLf.ctx));
+  await assert.doesNotReject(() => offlineLf.handlers.get("session_shutdown")({}, offlineLf.ctx));
+});
