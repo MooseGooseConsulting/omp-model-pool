@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1 (2026-12-21)
+
+* fix: stop pools handing two processes the same model on Windows, and make the test suites reliable (#51)
+
 ## 0.4.0 (2026-12-21)
 
 * feat(skill-hints): one multiple-choice judge question, more conversation context, hint display and Langfuse scores (#49)

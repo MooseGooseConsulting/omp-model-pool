@@ -54,6 +54,10 @@ test("package.json and lock: only the version changes", () => {
   assert.equal(lockWithVersion(lock, "packages/missing", "1.0.0"), lock);
 });
 
+// Inside a git hook, git exports GIT_DIR and friends, and they win over a child's working directory. Without this,
+// the commands below run against the real repository: they commit to it, switch its branch and rewrite its config.
+for (const name of Object.keys(process.env)) if (/^GIT_/i.test(name)) delete process.env[name];
+
 /** A throwaway repo: main with two packages, then a branch. */
 function repo() {
   const dir = mkdtempSync(path.join(tmpdir(), "bump-"));

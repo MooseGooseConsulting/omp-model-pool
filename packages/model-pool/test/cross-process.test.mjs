@@ -28,10 +28,10 @@ function tmpStateFile() {
   return { dir, file: path.join(dir, "state.json"), cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
-function runOnce(stateFile, models, persist, iterations = 1) {
+function runOnce(stateFile, models, persist, iterations = 1, extraArgs = []) {
   const out = execFileSync(
     process.execPath,
-    [helper, stateFile, "slow", models.join(","), persist ? "on" : "off", String(iterations)],
+    [helper, stateFile, "slow", models.join(","), persist ? "on" : "off", String(iterations), ...extraArgs],
     { cwd: root, encoding: "utf8" },
   );
   return JSON.parse(out.trim());
@@ -274,6 +274,23 @@ describe("cross-process rotation (separate OS processes)", () => {
       }
       // Stored modulo the pool length (4): 20 picks wrap back to 0.
       assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).counters.slow, 0);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("waits out a lock directory the OS refuses with EPERM instead of falling back to its own cursor", async () => {
+    // Windows reports a lock directory that was just deleted, and that another
+    // process still holds a handle in, as EPERM rather than EEXIST. Treating that
+    // as a failed lock sent the pick to an in-memory cursor starting at slot 0,
+    // so two processes drew the same slot.
+    const { file, cleanup } = tmpStateFile();
+    try {
+      fs.writeFileSync(file, `${JSON.stringify({ version: 2, counters: { slow: 1 } })}\n`);
+      const run = runOnce(file, ["p/a", "p/b"], true, 1, ["--lock-refusals=3"]);
+      assert.equal(headOf(run.model), "p/b", "the pick continues the shared cursor, not an in-memory restart at p/a");
+      assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).counters.slow, 0, "the pick was committed under the lock");
+      assert.equal(fs.existsSync(`${file}.lock`), false);
     } finally {
       cleanup();
     }

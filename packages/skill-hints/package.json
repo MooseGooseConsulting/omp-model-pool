@@ -1,6 +1,6 @@
 {
   "name": "omp-skill-hints",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Suggest relevant skills for oh-my-pi prompts and remind the agent about skills lost during compaction.",
   "type": "module",
   "main": "./dist/index.js",

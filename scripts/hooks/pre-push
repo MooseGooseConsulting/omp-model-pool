@@ -1,6 +1,10 @@
 #!/usr/bin/env sh
 set -eu
 
+# Git points hooks at this repository through GIT_DIR and friends. Tests that make their own throwaway
+# repositories would then act on this one, so drop those variables first.
+unset $(git rev-parse --local-env-vars)
+
 echo "[pre-push] Running typecheck..."
 npm run typecheck
 

@@ -511,6 +511,8 @@ const SCHEMA_VERSION = 2;
 const LEGACY_SCHEMA_VERSION = 1;
 /** Cross-process lock acquisition budget (spawn-critical section is milliseconds). */
 const LOCK_TIMEOUT_MS = 6000;
+/** How long a refused (EPERM/EACCES) lock `mkdir` is treated as a busy lock before it is reported as an error. */
+const LOCK_REFUSED_WINDOW_MS = 1500;
 /** A lock older than this is assumed abandoned by a crashed process. */
 const STALE_LOCK_MS = 120_000;
 
@@ -1117,12 +1119,26 @@ async function withFileLock<T>(file: string, fn: () => T | Promise<T>): Promise<
   const token = `${process.pid}.${Date.now()}.${randomUUID()}`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  let refusedSince: number | undefined;
   for (;;) {
     try {
       fs.mkdirSync(lock);
       break;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "EEXIST") {
+        // Windows answers a mkdir on a lock directory that another process has
+        // just deleted, and that a third still holds a handle in, with EPERM
+        // (or EACCES) until the handle closes, not with EEXIST. That is the
+        // lock being busy, so wait it out instead of failing the pick over to
+        // an in-memory cursor that hands two processes the same slot. A refusal
+        // that outlasts the window is a real permission problem.
+        refusedSince ??= Date.now();
+        if ((code !== "EPERM" && code !== "EACCES") || Date.now() - refusedSince > LOCK_REFUSED_WINDOW_MS) throw err;
+        await sleep(20);
+        continue;
+      }
+      refusedSince = undefined;
       if (reclaimOwnUnreleasedLock(lock)) continue;
       if (reclaimAbandonedLock(lock)) continue;
       if (Date.now() >= deadline) throw new Error(`timed out waiting for model-pool lock ${lock}`);

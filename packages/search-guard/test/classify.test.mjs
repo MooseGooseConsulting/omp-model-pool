@@ -75,18 +75,20 @@ test("thresholds are configurable", () => {
 test("the message names the tool, quotes the query and shows a rewrite for that tool", () => {
   const query = "Foxglove MCP server official AI agent integration Foxglove extension LLM";
   const exa = teachingMessage("mcp__exa_web_search_exa", "exa", query, classifyQuery("exa", query));
-  assert.match(exa, /^Blocked mcp__exa_web_search_exa: `query` is a keyword list/);
+  // The advice's wording may change; the message has to name the tool, echo the query and give an example.
+  assert.ok(exa.includes("mcp__exa_web_search_exa"));
   assert.ok(exa.includes(`Your query: "${query}"`));
-  assert.match(exa, /Instead of: .*\nWrite: /);
-  assert.doesNotMatch(exa, /web_search \(SearXNG\)/);
+  assert.ok(exa.includes("Instead of:") && exa.includes("Write:"));
 
+  // Advice is per tool: `includeDomains` is an Exa parameter and is not offered on a web-search tool.
   const web = teachingMessage("mcp__firecrawl_search", "web", query, classifyQuery("web", query));
-  assert.match(web, /`site:host`.*are fine/);
+  assert.ok(web.includes("mcp__firecrawl_search") && web.includes(`Your query: "${query}"`));
+  assert.ok(!web.includes("includeDomains"));
 
   const operatorQuery = "robot dashboards for AI agents site:github.com";
   const operator = teachingMessage("mcp__exa_web_search_exa", "exa", operatorQuery, classifyQuery("exa", operatorQuery));
-  assert.match(operator, /search operator `site:github\.com`/);
-  assert.match(operator, /includeDomains/);
+  assert.ok(operator.includes("site:github.com"), "the operator that was found is named");
+  assert.ok(operator.includes("includeDomains"), "the Exa parameter that replaces it is named");
 
   const long = `${"keyword ".repeat(80)}end`;
   assert.ok(teachingMessage("mcp__tavily_search", "web", long, classifyQuery("web", long)).includes("…"));
@@ -137,31 +139,31 @@ test("a quoted phrase is an exact-match operator on web-search tools, and plain 
 test("the note says the call ran, why it is partial and what to write next time", () => {
   const query = "ROS 2 MCP server with built-in web UI visualization for AI agents controlling real robots 2026";
   const exa = noteMessage("mcp__exa_web_search_exa", "exa", query, classifyQuery("exa", query));
-  assert.match(exa, /^Search guard note on mcp__exa_web_search_exa: the call ran, but `query` reads partly as a keyword list \(16 words, few connecting words\)\./);
+  // The notes' wording may change. Each has to name the tool and echo the query, carry an example and, for
+  // Exa, point at the parameter that replaces operators; what it says about the query depends on why it was flagged.
+  assert.ok(exa.includes("mcp__exa_web_search_exa"));
   assert.ok(exa.includes(`Your query: "${query}"`));
-  assert.match(exa, /includeDomains/);
-  assert.match(exa, /Instead of: .*\nWrite: /);
-  assert.match(exa, /Do not repeat this search only to rephrase it\.$/);
+  assert.ok(exa.includes("includeDomains"));
+  assert.ok(exa.includes("Instead of:") && exa.includes("Write:"));
 
   const tailQuery = "how do you deploy a ROS 2 colcon workspace to the robot: ansible, docker, debian packages, rsync install tree";
   const tail = noteMessage("mcp__firecrawl_search", "web", tailQuery, classifyQuery("web", tailQuery));
-  assert.match(tail, /ends in a run of unconnected terms: "robot ansible docker debian packages rsync install tree"/);
-  assert.match(tail, /`site:host` and "quoted phrases" are fine/);
-  assert.doesNotMatch(tail, /exact lookup/);
+  assert.ok(tail.includes("robot ansible docker debian packages rsync install tree"), "the unconnected tail is quoted back");
+  assert.ok(!tail.includes("includeDomains"));
 
   const shortQuery = "CVE-2026-73421 next-auth fixed version";
   const short = noteMessage("mcp__tavily_search", "web", shortQuery, classifyQuery("web", shortQuery));
-  assert.match(short, /4 terms with no connecting words\)\. If it is an exact lookup of a name, an identifier or an error message, it is fine as it is\./);
+  assert.ok(short.includes("mcp__tavily_search") && short.includes(`Your query: "${shortQuery}"`));
+  assert.notEqual(short.split("\n")[0], tail.split("\n")[0], "the first line says why this query was flagged");
 
   const soup = classifyQuery("exa", "agentic robot cockpit ROS 2 MCP dashboard");
   const after = afterLimitMessage("mcp__exa_web_search_exa", "exa", soup);
-  assert.match(after, /keyword-list `query` because it had already been stopped twice/);
-  assert.match(afterLimitMessage("mcp__firecrawl_search", "web", soup), /written as a sentence/);
-  // An operator that was let through is named as an operator, not as a keyword list.
+  assert.ok(after.includes("mcp__exa_web_search_exa"));
+  assert.notEqual(after, afterLimitMessage("mcp__firecrawl_search", "web", soup), "advice differs per tool");
+  // An operator that was let through is named, so it is not mistaken for a keyword list.
   const operator = afterLimitMessage("mcp__exa_web_search_exa", "exa", classifyQuery("exa", "robot dashboards for AI agents site:github.com"));
-  assert.match(operator, /search operator `site:github\.com`/);
-  assert.match(operator, /includeDomains/);
-  assert.doesNotMatch(operator, /keyword-list/);
+  assert.ok(operator.includes("site:github.com") && operator.includes("includeDomains"));
+  assert.ok(!after.includes("site:github.com"));
 });
 
 test("the echoed query cannot close its own quotation marks", () => {

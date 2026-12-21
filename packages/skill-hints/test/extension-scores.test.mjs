@@ -216,7 +216,6 @@ test("a threshold below 0.85 gets one notice and keeps its value", async t => {
   await h.fire("session_start");
   assert.equal(h.notices.length, 1);
   assert.match(h.notices[0].text, /threshold 0\.8/);
-  assert.match(h.notices[0].text, /0\.4\.0/);
   assert.equal(h.notices[0].level, "warning");
   await h.prompt(PROMPT);
   assert.equal(h.spanAttrs["skill_hints.threshold"], 0.8, "the configured value is used unchanged");

@@ -66,6 +66,15 @@ settings (`modelRoles.task: pool/cheap-coders`), `--model pool/reviewers`, or
 an agent's `model:`. A thinking suffix carries over to members that have none:
 `pool/reviewers:high` runs `openai/gpt-5.2:high`.
 
+A thinking level on a slot (`provider/model:high`) is a request, and OMP may
+lower it for a subagent. Since OMP 19.8.5 a subagent never thinks harder than
+the session that spawned it, whatever set its level: a pool slot, a role such
+as `modelRoles.task: provider/model:high`, or an agent definition. A parent
+running at `low` therefore starts a `:high` slot at `low`. That is OMP's
+default, not something the pool changes. To let slots exceed the parent's
+level, set `task.capEffortAtParent: false` (OMP 19.8.7 and later); a model
+tagged `^provider/model:level` in the composer keeps its level either way.
+
 `mainSessionRole` and `enableMainSessionRotation` are retired: a main session
 rotates when its model is a pool (for example `modelRoles.default:
 pool/reviewers`). If they are still in your file they are ignored with a
