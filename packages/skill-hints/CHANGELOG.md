@@ -2,7 +2,7 @@
 
 ## 0.4.0 (2026-12-21)
 
-* feat(skill-hints): choice routing, expanded context, custom TUI renderer, and Langfuse observability (#49)
+* feat(skill-hints): one multiple-choice judge question, more conversation context, hint display and Langfuse scores (#49)
 
 ## [0.3.0](https://github.com/MooseGooseConsulting/omp-model-pool/compare/omp-skill-hints-v0.2.0...omp-skill-hints-v0.3.0) (2026-12-15)
 
