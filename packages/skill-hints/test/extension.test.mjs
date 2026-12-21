@@ -157,7 +157,7 @@ test("unread hint flushes hint_followed=0 on session_shutdown and NonRecordingSp
   assert.equal(nonRec.readLog().find(e => e.event === "judge").traceId, undefined);
 });
 
-test("fail-closed proof: malformed answers, timeouts, provider errors, non-native fallback, strict mismatch, and offline Langfuse emit zero hints and never throw", async t => {
+test("no hint when the judge fails: malformed answers, timeouts, provider errors, non-native fallback, strict mismatch, and offline Langfuse emit zero hints and never throw", async t => {
   const validSpan = { traceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", spanId: "bbbbbbbbbbbbbbbb" };
 
   // 1. Missing "none" in choice probabilities -> zero hints (fails closed, never assumes noneP=0)
