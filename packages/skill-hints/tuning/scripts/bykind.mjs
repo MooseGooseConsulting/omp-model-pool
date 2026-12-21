@@ -1,6 +1,0 @@
-import { ROOT, VERSIONS, readJsonl, loadBuild, catalogMap } from "./lib.mjs";
-const key = readJsonl(`${ROOT}/data/labels.jsonl`); const catalog = catalogMap();
-for (const kind of ["main", "sub"]) for (const v of VERSIONS) { const j = await loadBuild(v, "judge"); const req = new Map(readJsonl(`${ROOT}/data/requests/${v}.jsonl`).map(r => [r.id, r])); const ans = new Map(readJsonl(`${ROOT}/data/judge/${v}.run1.jsonl`).map(r => [r.id, r]));
-  const o = { cases: 0, rightItems: 0, hints: 0, right: 0, wrong: 0, arg: 0, missed: 0, casesWithHint: 0, casesNoRightWithHint: 0, casesNoRight: 0 };
-  for (const k of key.filter(x => x.kind === kind)) { o.cases++; const a = ans.get(k.id); const h = a?.ok ? j.pick(a.answers, req.get(k.id).shortlist.map(n => catalog.get(n)), req.get(k.id).threshold).picked.map(x => x.skill.name) : []; const rs = Object.entries(k.cls).filter(([, c]) => c === "right").map(([n]) => n); o.rightItems += rs.length; if (!rs.length) o.casesNoRight++; if (h.length) o.casesWithHint++; if (h.length && !rs.length) o.casesNoRightWithHint++; for (const n of h) { const c = k.cls[n]; if (c === "right") o.right++; else if (c === "wrong") o.wrong++; else o.arg++; o.hints++; } o.missed += rs.filter(n => !h.includes(n)).length; }
-  console.log(kind, v.padEnd(5), JSON.stringify(o)); }

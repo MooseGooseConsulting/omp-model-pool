@@ -1,6 +1,6 @@
 # Evaluation of the judge question, 2026-12-21
 
-This is the report of an independent evaluation of what skill hints asks its judge. The evaluator was an agent kept separate from the author of the question. It chose the cases, the labelling method and the measures, and fixed its case list and answer key before reading any version's wording. The numbers below are its own; the scripts are in [`packages/skill-hints/tuning`](../../packages/skill-hints/tuning/README.md).
+This is the report of an independent evaluation of what skill hints asks its judge. The evaluator was an agent kept separate from the author of the question. It chose the cases, the labelling method and the measures, and fixed its case list and answer key before reading any version's wording. The numbers below are its own. The scripts that produced them and the command to replay the evaluation arrive in a follow-up pull request.
 
 ## What it found
 
