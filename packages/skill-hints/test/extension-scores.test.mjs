@@ -100,17 +100,17 @@ test("a hint read before the turn ends is scored followed once, and the later fl
   assert.deepEqual(h.posts.map(post => [post.name, post.value]), [["hint_followed", 1]]);
 });
 
-test("a retried prompt reuses its judgment and keeps the record of what was already scored", async t => {
+test("a retried prompt reuses its judgment, and a read on the retry scores the hint followed, once", async t => {
   const h = harness(t);
   await h.prompt(PROMPT);
   assert.equal(h.judged(), 1);
-  // The retry flushes the first attempt as unread, then restores the same turn from the memo.
+  // A retry of the same prompt is the same turn: its hint is not scored unread before the retry runs.
   assert.ok((await h.prompt(PROMPT))?.message);
   assert.equal(h.judged(), 1, "the retry reuses the judgment");
   await h.read("skill://pdf");
   await h.fire("agent_end");
   await h.fire("session_shutdown");
-  assert.deepEqual(h.posts.map(post => [post.name, post.value, post.id]), [["hint_followed", 0, `skill-hints:hint_followed:${SPAN.spanId}:pdf`]]);
+  assert.deepEqual(h.posts.map(post => [post.name, post.value, post.id]), [["hint_followed", 1, `skill-hints:hint_followed:${SPAN.spanId}:pdf`]]);
 });
 
 test("a retry that reaches its read before any flush scores followed once", async t => {

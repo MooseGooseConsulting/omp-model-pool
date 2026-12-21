@@ -56,7 +56,7 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
   const candidates = createCandidateSource(pi, () => config.read().externalSkills);
   const writeLog = createLog(agentDir);
   const otelEnv = () => loadOtelEnv(agentDir, deps.env, deps.homeDir);
-  let memo: { sessionId: string; key: string; promise: HintPromise; turn?: PendingTurn } | undefined;
+  let memo: { sessionId: string; key: string; prompt: string; promise: HintPromise; turn?: PendingTurn } | undefined;
   const failures = createFailureTracker(FAILURE_STREAK_LIMIT);
   const substitutionLogged = new Set<string>();
   const pendingBySession = new Map<string, PendingTurn>();
@@ -159,7 +159,10 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
     const prompt = event.prompt.trim();
     const sessionId = ctx.sessionManager.getSessionId();
     const initialSettings = config.read();
-    void flushUnfollowedHints(sessionId, initialSettings.langfuseScores);
+    // A retry of the same prompt reuses its judgment, so its hint is not finished yet: scoring it "unread" now
+    // would stand even if the skill is read on the retry.
+    const sameTurnRetry = memo?.sessionId === sessionId && memo.prompt === prompt;
+    if (!sameTurnRetry) void flushUnfollowedHints(sessionId, initialSettings.langfuseScores);
     const promptInfo = promptFields(prompt);
     if (ctx.agent.kind !== "main" && !initialSettings.subagents) {
       log(ctx, sessionId, "skip", { reason: "subagent", ...promptInfo });
@@ -246,11 +249,12 @@ export function registerSkillHints(pi: ExtensionAPI, deps: ExtensionDeps = {}): 
         timeLeft();
         return hint;
       }
+      if (sameTurnRetry) void flushUnfollowedHints(sessionId, settings.langfuseScores);
       ownPromise = judgeHint(shortlist, request, threshold, settings.judgeLeadModel, lead, settings.strictLeadModel, settings.showScores, settings.telemetryPayload).catch(error => {
         evictOwnAttempt();
         throw error;
       });
-      memo = { sessionId, key, promise: ownPromise };
+      memo = { sessionId, key, prompt, promise: ownPromise };
       return ownPromise;
     }
     function evictOwnAttempt() {
