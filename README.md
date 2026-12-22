@@ -9,7 +9,11 @@ extension packages, and is also an OMP plugin marketplace that installs them:
 | [`packages/skill-hints`](packages/skill-hints) | `skill-hints` | Suggest relevant skills for a prompt without loading them. |
 | [`packages/search-guard`](packages/search-guard) | `search-guard` | Teach agents to write semantic queries for Exa, Firecrawl and Tavily search. |
 
-## Install
+## Managed installations
+
+On a machine with `~/.agentic-configuration/enrolled`, [agentic-configuration](https://github.com/MooseGooseConsulting/agentic-configuration) owns the marketplace revision and all three plugin versions. Change the pins in its `fleet.json` and test them together. To apply the approved pins immediately, run `python scripts/refresh.py once` from that repository. The installation and auto-update commands below are for standalone hosts.
+
+## Standalone installation
 
 Add this repository as a marketplace, then install the plugins you want. OMP
 copies each plugin from the `main` branch into its own plugin cache, so a
@@ -23,7 +27,7 @@ omp plugin install model-pool@omp-model-pool skill-hints@omp-model-pool search-g
 
 ### Update
 
-Let OMP update the plugins by itself. Set this once on every machine:
+Let OMP update the plugins by itself. Run this once on a standalone machine.
 
 ```bash
 omp config set marketplace.autoUpdate auto
