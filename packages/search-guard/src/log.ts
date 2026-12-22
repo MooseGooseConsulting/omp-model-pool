@@ -40,7 +40,7 @@ export function appendDecision(agentDir: string, entry: Record<string, unknown>)
       }
       let written = ensuredLogDirs.get(logDir) ?? 0;
       if (written >= LOG_MAX_BYTES) {
-        await rename(logFile, `${logFile}.1`).catch(() => undefined);
+        await rename(logFile, `${logFile}.1`);
         written = 0;
       }
       await appendFile(logFile, line, "utf8");
