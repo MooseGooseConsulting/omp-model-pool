@@ -42,6 +42,7 @@ export function appendDecision(agentDir: string, entry: Record<string, unknown>)
       if (written >= LOG_MAX_BYTES) {
         await rename(logFile, `${logFile}.1`);
         written = 0;
+        ensuredLogDirs.set(logDir, written);
       }
       await appendFile(logFile, line, "utf8");
       ensuredLogDirs.set(logDir, written + Buffer.byteLength(line, "utf8"));
