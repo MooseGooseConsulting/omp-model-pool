@@ -49,7 +49,7 @@ jobs:
         uses: CodeAnt-AI/codeant-coverage-action@a8938a62b2a8681f5832921b6a5090865848c3a1 # v0.0.6
         with:
           access_token: ${{ secrets.GITHUB_TOKEN }}
-          coverage_file: coverage/lcov.info
+          coverage_file: coverage/cobertura-coverage.xml
       - name: Fetch the latest OMP release for E2E
         id: omp
         if: matrix.os == 'ubuntu-latest'

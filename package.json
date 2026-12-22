@@ -12,7 +12,7 @@
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run build && node --test \"packages/*/test/*.test.mjs\" \"test/**/*.test.mjs\"",
-    "test:coverage": "npm run build && node -e \"require('node:fs').mkdirSync('coverage',{recursive:true})\" && node --enable-source-maps --test --experimental-test-coverage --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info \"packages/*/test/*.test.mjs\" \"test/**/*.test.mjs\"",
+    "test:coverage": "npm run build && node -e \"require('node:fs').mkdirSync('coverage',{recursive:true})\" && node --enable-source-maps --test --experimental-test-coverage --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info \"packages/*/test/*.test.mjs\" \"test/**/*.test.mjs\" && node scripts/lcov-to-cobertura.mjs coverage/lcov.info coverage/cobertura-coverage.xml",
     "test:e2e": "node test/e2e/run-e2e.mjs && node test/e2e/picker-rpc.mjs && node test/e2e/direct-pool.mjs",
     "test:live": "npm run build && node test/live/run-live.mjs",
     "live:update": "node scripts/live-update.mjs"
