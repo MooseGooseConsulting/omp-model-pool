@@ -47,12 +47,18 @@ async function readSkillHead(filePath: string): Promise<string> {
 }
 
 async function addScannedCandidates(target: Map<string, Candidate>, skills: readonly Skill[]) {
-  for (const skill of skills) {
-    const { name, description } = skill;
-    if (skill.hide === true || !description.trim() || target.has(name)) continue;
-    const filePath = path.resolve(skill.filePath);
-    if (isOmpCompatible(await readSkillHead(filePath))) {
-      target.set(name, { name, description, filePath, ref: `${filePath}:raw` });
+  const eligible = skills.filter(skill => skill.hide !== true && skill.description.trim() && !target.has(skill.name));
+  for (let offset = 0; offset < eligible.length; offset += 16) {
+    const batch = eligible.slice(offset, offset + 16);
+    const heads = await Promise.allSettled(batch.map(skill => readSkillHead(path.resolve(skill.filePath))));
+    for (const [index, skill] of batch.entries()) {
+      if (target.has(skill.name)) continue;
+      const head = heads[index]!;
+      if (head.status === "rejected") throw head.reason;
+      if (isOmpCompatible(head.value)) {
+        const filePath = path.resolve(skill.filePath);
+        target.set(skill.name, { name: skill.name, description: skill.description, filePath, ref: `${filePath}:raw` });
+      }
     }
   }
 }

@@ -76,6 +76,33 @@ function writeSkill(dir) {
   fs.writeFileSync(path.join(dir, "SKILL.md"), skill("description: Example instructions"));
 }
 
+test("keeps discovery order when candidate names repeat within a batch", async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "skill-order-"));
+  const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
+  const previousHome = process.env[homeVariable];
+  process.env[homeVariable] = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env[homeVariable];
+    else process.env[homeVariable] = previousHome;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const cwd = path.join(home, "project");
+  const dir = path.join(cwd, ".agents", "skills");
+  const incompatible = path.join(dir, "first");
+  const preferred = path.join(dir, "second");
+  const duplicate = path.join(dir, "third");
+  for (const item of [incompatible, preferred, duplicate]) writeSkill(item);
+  fs.writeFileSync(path.join(incompatible, "SKILL.md"), skill("compatibility: Claude Code"));
+  const host = { pi: {
+    getActiveSkills: () => [],
+    loadSkillsFromDir: () => ({ skills: [incompatible, preferred, duplicate].map(file => ({
+      name: "shared", description: "Example instructions", filePath: path.join(file, "SKILL.md"),
+    })) }),
+  } };
+  const candidates = await createCandidateSource(host, () => true).list(cwd);
+  assert.equal(candidates.get("shared")?.filePath, path.join(preferred, "SKILL.md"));
+});
+
 test("keeps active skills and readable folders, then retries incomplete external scans", async t => {
   const { project, cwd, source, claude } = discoveryFixture(t, () => true);
   const blockedProject = path.join(cwd, ".agents", "skills");
