@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 
 const MARKETPLACE = "omp-model-pool";
-const PLUGINS = ["model-pool", "skill-hints", "search-guard"];
+const PLUGINS = ["model-pool", "skill-hints", "search-guard", "rules"];
 
 function omp(args) {
   const result = spawnSync("omp", args, { stdio: "inherit", shell: process.platform === "win32" });

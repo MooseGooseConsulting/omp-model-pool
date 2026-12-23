@@ -1,0 +1,11 @@
+{
+  "name": "omp-rules",
+  "version": "0.1.0",
+  "description": "Shared oh-my-pi rules: reply formatting, commit messages that say why, and looking at the desktop before guessing.",
+  "type": "module",
+  "files": [
+    "rules/",
+    "README.md"
+  ],
+  "license": "MIT"
+}
