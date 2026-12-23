@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import test from "node:test";
@@ -8,6 +8,38 @@ import { appendDecision, settleDecisionLog } from "../dist/log.js";
 
 const SOUP = "agentic robot cockpit ROS 2 MCP dashboard";
 const SENTENCE = "A web dashboard that lets an AI agent and a human drive the same mobile robot";
+
+test("recreates a log removed just before rotation", async () => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "search-guard-removed-"));
+  try {
+    const logFile = path.join(agentDir, "search-guard", "decisions.jsonl");
+    await appendDecision(agentDir, { decision: "x".repeat(5 * 1024 * 1024) });
+    rmSync(logFile);
+    await appendDecision(agentDir, { decision: "replacement" });
+    assert.equal(JSON.parse(readFileSync(logFile, "utf8")).decision, "replacement");
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("retries log rotation when the rotated destination becomes available", async () => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "search-guard-rotation-"));
+  try {
+    const logDir = path.join(agentDir, "search-guard");
+    mkdirSync(logDir);
+    const logFile = path.join(logDir, "decisions.jsonl");
+    writeFileSync(logFile, "x".repeat(5 * 1024 * 1024));
+    mkdirSync(`${logFile}.1`);
+    await appendDecision(agentDir, { decision: "first" });
+    assert.equal(readFileSync(logFile).length, 5 * 1024 * 1024);
+    rmSync(`${logFile}.1`, { recursive: true });
+    await appendDecision(agentDir, { decision: "second" });
+    assert.equal(readFileSync(`${logFile}.1`).length, 5 * 1024 * 1024);
+    assert.equal(JSON.parse(readFileSync(logFile, "utf8")).decision, "second");
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true });
+  }
+});
 
 function load({ agentDir = "/nonexistent-agent-dir", config, clock = { now: 0 }, context } = {}) {
   const decisions = [];

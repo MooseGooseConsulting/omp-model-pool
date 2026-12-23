@@ -40,13 +40,20 @@ export function appendDecision(agentDir: string, entry: Record<string, unknown>)
       }
       let written = ensuredLogDirs.get(logDir) ?? 0;
       if (written >= LOG_MAX_BYTES) {
-        await rename(logFile, `${logFile}.1`).catch(() => undefined);
+        try {
+          await rename(logFile, `${logFile}.1`);
+        } catch (error) {
+          // An externally removed log can be recreated by the append below.
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
         written = 0;
+        ensuredLogDirs.set(logDir, written);
       }
       await appendFile(logFile, line, "utf8");
       ensuredLogDirs.set(logDir, written + Buffer.byteLength(line, "utf8"));
     } catch {
       // Logging failures must never break tool execution.
+      ensuredLogDirs.delete(logDir);
     } finally {
       const remaining = (logPending.get(logDir) ?? 1) - 1;
       if (remaining > 0) logPending.set(logDir, remaining);
