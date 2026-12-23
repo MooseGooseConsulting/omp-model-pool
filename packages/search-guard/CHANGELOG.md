@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2 (2026-12-23)
+
+* fix(search-guard): retry failed log rotation (#52)
+
 ## 0.3.1 (2026-12-21)
 
 * fix: stop pools handing two processes the same model on Windows, and make the test suites reliable (#51)
