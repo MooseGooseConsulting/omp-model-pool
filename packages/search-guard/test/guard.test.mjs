@@ -9,6 +9,19 @@ import { appendDecision, settleDecisionLog } from "../dist/log.js";
 const SOUP = "agentic robot cockpit ROS 2 MCP dashboard";
 const SENTENCE = "A web dashboard that lets an AI agent and a human drive the same mobile robot";
 
+test("recreates a log removed just before rotation", async () => {
+  const agentDir = mkdtempSync(path.join(tmpdir(), "search-guard-removed-"));
+  try {
+    const logFile = path.join(agentDir, "search-guard", "decisions.jsonl");
+    await appendDecision(agentDir, { decision: "x".repeat(5 * 1024 * 1024) });
+    rmSync(logFile);
+    await appendDecision(agentDir, { decision: "replacement" });
+    assert.equal(JSON.parse(readFileSync(logFile, "utf8")).decision, "replacement");
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true });
+  }
+});
+
 test("retries log rotation when the rotated destination becomes available", async () => {
   const agentDir = mkdtempSync(path.join(tmpdir(), "search-guard-rotation-"));
   try {
