@@ -66,6 +66,16 @@ settings (`modelRoles.task: pool/cheap-coders`), `--model pool/reviewers`, or
 an agent's `model:`. A thinking suffix carries over to members that have none:
 `pool/reviewers:high` runs `openai/gpt-5.2:high`.
 
+End an entry with `:fast` to run it on the provider's Fast tier, after any
+thinking level: `openai-codex/gpt-6.3-astra:medium:fast`. Only the subagent
+picked from that entry speeds up; the session that spawned it, the pool's other
+entries and a second entry for the same model keep their speed. Fast uses more
+of your plan or credits. It works for `openai`, `openai-codex` and `anthropic`
+models that offer Fast. An entry runs at normal speed when a main session or a
+direct `pool/<name>` request picks it, when the subagent is isolated in its own
+worktree, and when OMP runs the subagent on a worker thread (from the ninth one
+running at once).
+
 A thinking level on a slot (`provider/model:high`) is a request, and OMP may
 lower it for a subagent. Since OMP 19.8.5 a subagent never thinks harder than
 the session that spawned it, whatever set its level: a pool slot, a role such
