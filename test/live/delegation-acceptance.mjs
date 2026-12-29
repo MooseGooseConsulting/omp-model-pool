@@ -45,16 +45,12 @@ export async function verifyDelegatedRecovery(route, apiKey) {
     overlayExtra: ["modelRoles:", "  slow: pool/slow"],
   });
   const options = { cwd: root.workDir, env: root.env, timeoutMs: 120_000 };
-  let fixture, gateway, delegated = false, delivered = false, calls = 0;
+  let fixture, gateway, delegated = false, calls = 0;
   try {
     assert.ok(!Object.values(root.env).includes(apiKey), "credential leaked to OMP");
     fixture = await startLoopbackFixture({ scriptedReply(body, { model, tools }) {
       if (model !== "pin" || !tools.includes("task")) return;
-      if (delegated) {
-        delivered ||= body.messages.some(m => m.role !== "assistant" &&
-          JSON.stringify(m.content).includes(challenge.expected) && JSON.stringify(m.content).includes("task-result"));
-        return { text: "OK" };
-      }
+      if (delegated) return { text: "OK" };
       delegated = true;
       return { tool: { name: "task", args: {
         name: "recovery", agent: "scout", task: challenge.prompt, solutionSpace: "exact text only, no tools",
@@ -94,8 +90,15 @@ export async function verifyDelegatedRecovery(route, apiKey) {
     const parent = sessions.find(t => !t.header?.parentSession);
     const child = sessions.find(t => t.header?.parentSession);
     assert.ok(sessions.length === 2 && parent && child?.header.parentSession === parent.file, "expected one linked child");
-    assert.ok(child.assistantModels[0] === first && matchesChallenge(child, target, challenge.expected), "wrong child route or answer");
-    assert.ok(delivered && matchesChallenge(parent, pin, "OK"), "child result was not delivered to parent");
+    assert.equal(child.assistantModels[0], first, "child did not attempt the failing route");
+    assert.ok(matchesChallenge(child, target, challenge.expected),
+      `wrong child response (${child.lastAssistant?.stopReason}, ${child.lastAssistant?.text.length} chars)`);
+    const results = readFileSync(parent.file, "utf8").trim().split(/\r?\n/).map(line => JSON.parse(line))
+      .filter(e => e.customType === "async-result" || e.message?.role === "toolResult")
+      .map(e => e.message?.content ?? e.content)
+      .map(content => typeof content === "string" ? content : content.map(block => block.text).join(""))
+      .filter(text => text.includes('status="completed"') && text.includes(challenge.expected));
+    assert.ok(results.length === 1 && matchesChallenge(parent, pin, "OK"), "child result was not delivered to parent");
     assert.equal(calls, 1, "expected one live child request");
     assert.equal(JSON.parse(readFileSync(root.stateFile, "utf8")).counters.slow, 1, "fallback consumed the wrong slot");
   } finally {

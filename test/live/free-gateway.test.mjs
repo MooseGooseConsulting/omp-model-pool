@@ -704,7 +704,7 @@ test("local rejections never touch the upstream fetch", async () => {
   );
 });
 
-test("admitted requests forward exactly four fields to the fixed provider base", async () => {
+test("admitted requests forward only chat content and fixed generation settings to the provider base", async () => {
   const calls = [];
   await withGateway(
     { routes: SMOKE_SELECTORS, providerKeys: { kilo: REAL_KILO_KEY }, fetchImpl: sseUpstream(calls) },
@@ -740,7 +740,8 @@ test("admitted requests forward exactly four fields to the fixed provider base",
       assert.equal(call.init.headers.authorization, `Bearer ${REAL_KILO_KEY}`);
 
       const forwarded = JSON.parse(call.init.body);
-      assert.deepEqual(Object.keys(forwarded).sort(), ["max_tokens", "messages", "model", "stream"]);
+      assert.deepEqual(Object.keys(forwarded).sort(), ["max_tokens", "messages", "model", "stream", "temperature"]);
+      assert.equal(forwarded.temperature, 0);
       assert.equal(forwarded.model, SMOKE_MODEL); // the exact verified id
       assert.equal(forwarded.stream, true);
       assert.equal(forwarded.max_tokens, FORWARD_MAX_TOKENS);

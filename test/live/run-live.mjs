@@ -205,7 +205,8 @@ async function runSmokePool({ isolated, gateway, smokePool }) {
     } else if (!successfulResponse) {
       record(name, "fail", "no successful HTTP response from the expected free route");
     } else if (!matchesChallenge(withAssistants[0], expected, challenges[i].expected)) {
-      record(name, "fail", "the final assistant response did not solve this session's challenge");
+      const turn = withAssistants[0].lastAssistant;
+      record(name, "fail", `wrong challenge answer (stop: ${turn?.stopReason}, ${turn?.text.length} chars)`);
     } else {
       completedInferenceTurns += 1;
       const upstream = newStatuses.map((s) => (typeof s === "number" ? `HTTP ${s}` : String(s))).join(", ");
@@ -443,12 +444,18 @@ async function main() {
     record("isolated model registry lists all smoke selectors", "pass", isolatedSelectors.join(", "));
 
     await runSmokePool({ isolated, gateway, smokePool });
-    if (process.env.OMP_LIVE_REQUIRE_OPENROUTER === "1" && completedInferenceTurns === 3) {
-      const route = routes.at(-1);
-      await verifyToolRoundTrip(route, providerKeys.openrouter);
-      record("OpenRouter tool round trip", "pass", "validated arguments and exact answer using a fresh tool result");
-      await verifyDelegatedRecovery(route, providerKeys.openrouter);
-      record("delegated recovery", "pass", "real OMP child recovered from a controlled failure via OpenRouter");
+    if (process.env.OMP_LIVE_REQUIRE_OPENROUTER === "1") {
+      for (const [name, verify, evidence] of [
+        ["OpenRouter tool round trip", verifyToolRoundTrip, "validated arguments and exact answer using a fresh tool result"],
+        ["delegated recovery", verifyDelegatedRecovery, "real OMP child recovered from a controlled failure via OpenRouter"],
+      ]) {
+        try {
+          await verify(routes.at(-1), providerKeys.openrouter);
+          record(name, "pass", evidence);
+        } catch (error) {
+          record(name, "fail", error.message.slice(0, 200));
+        }
+      }
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

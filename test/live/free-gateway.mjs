@@ -7,17 +7,17 @@
 // provider to this relay; the relay verifies the bearer, the path, and the
 // model allowlist before it considers a request admitted, and only then opens
 // the single outbound connection — to the same base that served the catalog —
-// carrying exactly { messages, model, stream, max_tokens } and the real
+// carrying only messages, model, fixed sampling/stream/token settings and the real
 // provider credential, which never exists anywhere except inside this process.
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { Readable } from "node:stream";
 
 import { PROVIDER_NAMES, PROVIDERS } from "./free-routes.mjs";
 
 export const MAX_BODY_BYTES = 1_048_576;
-export const FORWARD_MAX_TOKENS = 512;
+// Reasoning models consume this same allowance before answering on resume.
+export const FORWARD_MAX_TOKENS = 2048;
 export const DEFAULT_UPSTREAM_TIMEOUT_MS = 30_000;
 /** The chat URLs re-exported from the catalog map: "same bases" by construct. */
 export const PROVIDER_CHAT_URLS = Object.fromEntries(
@@ -264,7 +264,7 @@ export async function createFreeGateway({
     // Exactly four fields; the client's other fields (tools, router/fallback
     // bodies, stream options, provider hints) and headers are never forwarded,
     // so no SDK fallback path can ride along.
-    const forwarded = { messages: parsed.messages, model: parsed.model, stream: true, max_tokens: FORWARD_MAX_TOKENS };
+    const forwarded = { messages: parsed.messages, model: parsed.model, stream: true, max_tokens: FORWARD_MAX_TOKENS, temperature: 0 };
     let upstream;
     try {
       const fetchFn = typeof fetchImpl === "function" ? fetchImpl : globalThis.fetch;
@@ -317,12 +317,16 @@ export async function createFreeGateway({
       return;
     }
     try {
-      const source = Readable.fromWeb(upstream.body);
-      for await (const chunk of source) {
+      for await (const chunk of upstream.body) {
         if (res.writableEnded || res.destroyed) break;
-        if (!res.write(chunk)) {
-          // Race drain against teardown: a vanished client must not leave this loop parked.
-          await Promise.race([once(res, "drain"), once(res, "close")]);
+        if (res.write(chunk)) continue;
+        // Cancel the losing listener on each drain, not just on socket close.
+        const pending = new AbortController();
+        const options = { signal: pending.signal };
+        try {
+          await Promise.race([once(res, "drain", options), once(res, "close", options)]);
+        } finally {
+          pending.abort();
         }
       }
       if (!res.writableEnded && !res.destroyed) res.end();
