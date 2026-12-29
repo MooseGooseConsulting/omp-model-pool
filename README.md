@@ -9,11 +9,13 @@ extension packages, and is also an OMP plugin marketplace that installs them:
 | [`packages/skill-hints`](packages/skill-hints) | `skill-hints` | Suggest relevant skills for a prompt without loading them. |
 | [`packages/search-guard`](packages/search-guard) | `search-guard` | Teach agents to write semantic queries for Exa, Firecrawl and Tavily search. |
 
-## Managed installations
+## Install
+
+### Managed installations
 
 On a machine with `~/.agentic-configuration/enrolled`, [agentic-configuration](https://github.com/MooseGooseConsulting/agentic-configuration) owns the marketplace revision and all three plugin versions. Change the pins in its `fleet.json` and test them together. Run `agentcfg pull --check` to preview the approved pins and `agentcfg pull` to apply them. The installation and auto-update commands below are for standalone hosts.
 
-## Standalone installation
+### Standalone installation
 
 Add this repository as a marketplace, then install the plugins you want. OMP
 copies each plugin from the `main` branch into its own plugin cache, so a
@@ -25,7 +27,7 @@ omp plugin marketplace add MooseGooseConsulting/omp-model-pool
 omp plugin install model-pool@omp-model-pool skill-hints@omp-model-pool search-guard@omp-model-pool
 ```
 
-### Update
+#### Update
 
 Let OMP update the plugins by itself. Run this once on a standalone machine.
 
@@ -48,7 +50,7 @@ That refreshes the marketplace from `main` and reinstalls each plugin you have
 installed, whether or not a new version was released; a plugin you did not
 install is skipped. Restart OMP afterwards.
 
-### Try a branch without installing it
+#### Try a branch without installing it
 
 ```bash
 omp --no-extensions -e ./packages/skill-hints
@@ -58,7 +60,7 @@ Do not `omp install ./packages/<name>` or `omp plugin link` a working checkout
 for daily use: that links the checkout, so whatever branch is checked out runs
 in every session.
 
-### Moving from a linked checkout
+#### Moving from a linked checkout
 
 If you linked the packages earlier, or copied `search-guard` into
 `~/.omp/agent/extensions/`, remove those first; a marketplace install is
