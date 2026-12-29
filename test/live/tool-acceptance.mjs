@@ -88,7 +88,7 @@ export async function verifyToolRoundTrip(route, apiKey, fetchImpl = fetch) {
   if (second?.finish_reason !== "stop") fail("final finish reason was not stop");
   const final = second.message;
   if (final?.role !== "assistant") fail("malformed response");
-  if (final.tool_calls?.length) fail("expected exactly one tool call");
+  if (final.tool_calls?.length) fail("unexpected additional tool call after the result");
   if (final.content !== nonce) fail("final answer did not match the tool result exactly");
   return { ok: true };
 }

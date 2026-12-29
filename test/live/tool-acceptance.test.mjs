@@ -110,6 +110,7 @@ describe("follow-up mismatches (exactly two requests)", () => {
     ["empty text", wrong(""), /did not match/],
     ["length finish", wrong(nonceOf, "length"), /not stop/],
     ["second tool call", wrong(null, "tool_calls", { tool_calls: [{ id: "c2", type: "function", function: { name: "synthetic_lookup", arguments: "{}" } }] }), /not stop/],
+    ["stop with an extra call", wrong(nonceOf, "stop", { tool_calls: [{ id: "c2" }] }), /additional tool call/],
     ["provider error", () => ({ error: { message: RAW } }), /provider returned an error/],
   ];
   for (const [name, second, pattern] of cases) it(`rejects ${name}`, async () => { const { calls, fetchImpl } = makeFetch([firstOk, second]); await safeReject(verifyToolRoundTrip(freeRoute(), API_KEY, fetchImpl), pattern); assert.equal(calls.length, 2); });
