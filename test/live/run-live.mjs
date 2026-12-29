@@ -1,6 +1,5 @@
-// Optional internet smoke suite: prove the pool extension rotates real OMP
-// runs across *verified free* routes —
-// strictly free, strictly optional, and never spending a paid token.
+// Live acceptance: verify OMP rotation and exact answers over free routes.
+// Optional locally; mandatory for release proof on main.
 //
 // Not part of `npm test` (that globs *.test.mjs). Run via `npm run test:live`.
 //
@@ -22,7 +21,7 @@
 //
 // Anything unproven is reported as skipped with the reason, never as a pass.
 // OMP_LIVE_REQUIRE_INFERENCE=1 also fails the run unless all three live turns
-// pass, so a hosted smoke job cannot appear green after a provider skip.
+// pass. OMP_LIVE_REQUIRE_OPENROUTER=1 adds tool and child-recovery checks.
 // Secrets, headers, env values, and raw request errors are never printed.
 // Credentials resolve inside this process only — KILO_API_KEY and
 // OPENROUTER_API_KEY from the invoking environment — and never reach the

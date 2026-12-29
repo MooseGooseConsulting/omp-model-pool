@@ -10,7 +10,18 @@ function freeRoute(entryOver = {}, routeOver = {}) {
   return { provider: "openrouter", catalogId: entry.id, entry, ...routeOver };
 }
 const extractLookupId = (body) => /lookup_[0-9a-f]+/.exec(body.messages.find((m) => m.role === "user").content)[0];
-const firstOk = (body) => ({ choices: [{ finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [{ id: "call_test_1", type: "function", function: { name: body.tools[0].function.name, arguments: JSON.stringify({ lookup_id: extractLookupId(body) }) } }] } }] });
+const firstOk = body => ({
+  choices: [{
+    finish_reason: "tool_calls",
+    message: {
+      role: "assistant", content: null,
+      tool_calls: [{
+        id: "call_test_1", type: "function",
+        function: { name: body.tools[0].function.name, arguments: JSON.stringify({ lookup_id: extractLookupId(body) }) },
+      }],
+    },
+  }],
+});
 const secondOk = (body) => ({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: body.messages.find((m) => m.role === "tool").content } }] });
 function makeFetch(steps) {
   const calls = [];
@@ -24,7 +35,12 @@ function makeFetch(steps) {
   return { calls, fetchImpl };
 }
 function safeReject(promise, pattern) {
-  return assert.rejects(promise, (err) => { assert.match(err.message, /^OpenRouter tool round trip failed: /); if (pattern) assert.match(err.message, pattern); assert.ok(!err.message.includes(API_KEY) && !err.message.includes(RAW), "verdict leaked a key or raw text"); return true; });
+  return assert.rejects(promise, err => {
+    assert.match(err.message, /^OpenRouter tool round trip failed: /);
+    assert.match(err.message, pattern);
+    assert.ok(!err.message.includes(API_KEY) && !err.message.includes(RAW), "verdict leaked a key or raw text");
+    return true;
+  });
 }
 describe("happy path", () => {
   it("completes the exact two-request round trip on the fixed endpoint", async () => {
@@ -54,6 +70,7 @@ describe("route and credential vetting (zero requests)", () => {
     ["entry mismatch", freeRoute({}, { catalogId: "owner/other-2b:free" }), /verified free/],
     ["missing entry", { provider: "openrouter", catalogId: "owner/model-1b:free" }, /verified free/],
     ["no tools advertised", freeRoute({ supported_parameters: ["max_tokens"] }), /does not advertise tools/],
+    ["missing capability data", freeRoute({ supported_parameters: undefined }), /does not advertise tools/],
     ["null route", null, /verified free/],
   ];
   for (const [name, route, pattern] of cases) it(`rejects ${name}`, async () => { const { calls, fetchImpl } = makeFetch([]); await safeReject(verifyToolRoundTrip(route, API_KEY, fetchImpl), pattern); assert.equal(calls.length, 0); });
@@ -70,6 +87,8 @@ describe("first-response mismatches (one request, no retry)", () => {
     ["no tool calls", mut((p) => { p.choices[0].message.tool_calls = []; }), /exactly one tool call/],
     ["duplicate calls", mut((p) => p.choices[0].message.tool_calls.push({ ...p.choices[0].message.tool_calls[0], id: "call_2" })), /exactly one tool call/],
     ["missing call id", mut((p) => { delete p.choices[0].message.tool_calls[0].id; }), /tool call id missing/],
+    ["wrong tool type", mut(p => { p.choices[0].message.tool_calls[0].type = "custom"; }), /wrong tool type/],
+    ["echoed user message", mut(p => { p.choices[0].message.role = "user"; }), /malformed response/],
     ["wrong tool name", mut((p) => { p.choices[0].message.tool_calls[0].function.name = "other_tool"; }), /name mismatch/],
     ["wrong lookup value", mut((p) => { p.choices[0].message.tool_calls[0].function.arguments = JSON.stringify({ lookup_id: "lookup_deadbeef" }); }), /arguments mismatch/],
     ["extra argument", mut((p, b) => { p.choices[0].message.tool_calls[0].function.arguments = JSON.stringify({ lookup_id: extractLookupId(b), extra: 1 }); }), /arguments mismatch/],

@@ -1,4 +1,7 @@
 name: CI
+# The runs API doesn't expose dispatch inputs. Mark full dispatches explicitly
+# so an offline diagnostic run neither supplies nor invalidates release proof.
+run-name: ${{ github.event_name == 'workflow_dispatch' && (inputs.live_provider && 'CI (full acceptance)' || 'CI (offline)') || '' }}
 
 on:
   pull_request:

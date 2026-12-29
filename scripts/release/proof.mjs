@@ -7,6 +7,7 @@
 // other branches prove nothing. Read-only; executes no candidate code.
 // Usage: node scripts/release/proof.mjs --commit <sha> --repo <owner/repo>
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const REQUIRED_JOBS = [
@@ -16,6 +17,7 @@ const REQUIRED_JOBS = [
 const isTrustedRun = (run, sha, repo) =>
   run?.path === ".github/workflows/ci.yml" &&
   ["push", "schedule", "workflow_dispatch"].includes(run.event) &&
+  (run.event !== "workflow_dispatch" || run.display_title === "CI (full acceptance)") &&
   run.head_sha?.toLowerCase() === sha && run.head_branch === "main" &&
   run.head_repository?.full_name?.toLowerCase() === repo &&
   (run.repository == null || run.repository?.full_name?.toLowerCase() === repo) &&
@@ -59,7 +61,7 @@ export function proveCommit({ commit, repository, readPages = ghReadPages } = {}
   return { commit: sha, repository, runId: run.id, runAttempt: run.run_attempt, runEvent: run.event, jobs: [...REQUIRED_JOBS] };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const argv = process.argv.slice(2), value = (flag) => argv[argv.indexOf(flag) + 1];
     console.log(JSON.stringify(proveCommit({ commit: value("--commit"), repository: value("--repo") })));

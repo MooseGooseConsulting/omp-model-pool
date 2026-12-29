@@ -128,6 +128,10 @@ async function assertInstalled(role) {
   for (const file of walkFiles(isolated.root)) {
     if (path.basename(file) === "marketplace-fixture.json" && !file.startsWith(fixturePrefix)) {
       const marker = readJson(file);
+      const relative = marker.plugin === "rules" ? "rules/reply-formatting.md" : "src/index.ts";
+      const installedFile = path.join(path.dirname(file), relative);
+      const sourceFile = path.join(fixtureDir, "packages", marker.plugin, relative);
+      assert.ok(readFileSync(installedFile).equals(readFileSync(sourceFile)), `${marker.plugin}: stale installed ${relative}`);
       markers.set(realpathSync(file), marker);
     }
   }
@@ -183,6 +187,10 @@ try {
   await exerciseRules("v2");
   await exercisePool("v2");
   assert.equal(chat.stats().overrun, false, "chat fixture stayed within its ceiling");
+  // OMP probes local services with GETs (e.g. /v1/models, /live, /version).
+  // This fixture implements chat only. No generation may have been rejected.
+  const rejected = chat.rejections.filter(r => !r.reason.startsWith("unexpected request GET "));
+  assert.deepEqual(rejected, [], "no malformed, misrouted or rejected inference requests");
   assert.deepEqual(diffManifests(ownerBefore, hashOwnerConfig()), [], "owner OMP config untouched");
   console.log("PASS upgrade v2: per-package CLI upgrades, exact versions, no stale bytes, durable pool state: PASS");
 } finally {

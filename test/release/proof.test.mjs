@@ -36,7 +36,17 @@ test("a successful main push run with every required job proves the exact commit
 });
 
 test("schedule and opted-in main workflow_dispatch runs are trusted", () => {
-  for (const event of ["schedule", "workflow_dispatch"]) assert.equal(prove({ runs: [run({ event })] }).runEvent, event);
+  for (const event of ["schedule", "workflow_dispatch"]) {
+    assert.equal(prove({ runs: [run({ event, display_title: "CI (full acceptance)" })] }).runEvent, event);
+  }
+});
+
+test("an offline diagnostic can neither supply nor shadow full proof", () => {
+  const offline = run({ id: 2, event: "workflow_dispatch", display_title: "CI (offline)", created_at: "2026-01-02T00:00:00Z" });
+  assert.throws(() => prove({ runs: [offline] }), /no trusted CI run/);
+  assert.equal(prove({ runs: [offline, run()] }).runId, 1);
+  assert.throws(() => prove({ runs: [run(), { ...offline, display_title: "CI (full acceptance)", conclusion: "failure" }] }),
+    /concluded failure/);
 });
 
 test("the latest credible run wins; stale greens rescue neither failure nor in-progress", () => {
@@ -74,7 +84,7 @@ test("required jobs must appear exactly once, succeed, and belong to the selecte
 
 test("multiple pages are flattened and only the latest attempt's jobs are read", () => {
   const calls = [];
-  const promoted = run({ id: 9, run_attempt: 2, event: "workflow_dispatch" });
+  const promoted = run({ id: 9, run_attempt: 2, event: "workflow_dispatch", display_title: "CI (full acceptance)" });
   const result = prove({
     calls,
     runPages: [{ workflow_runs: [run({ head_sha: OTHER })] }, { workflow_runs: [promoted] }],

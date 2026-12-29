@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { FIXTURE_PROVIDER, startLoopbackFixture, writeModelsYaml } from "../e2e/loopback.mjs";
+import { taskResultEnvelopes, TASK_RESULT_DONE } from "../e2e/transcript.mjs";
 import { makeChallenge, matchesChallenge } from "./challenge.mjs";
 import { catalogEntryVerdict } from "./free-routes.mjs";
 import { createFreeGateway, renderSmokeProvidersYaml, toSmokeSelector } from "./free-gateway.mjs";
@@ -93,12 +94,11 @@ export async function verifyDelegatedRecovery(route, apiKey) {
     assert.equal(child.assistantModels[0], first, "child did not attempt the failing route");
     assert.ok(matchesChallenge(child, target, challenge.expected),
       `wrong child response (${child.lastAssistant?.stopReason}, ${child.lastAssistant?.text.length} chars)`);
-    const results = readFileSync(parent.file, "utf8").trim().split(/\r?\n/).map(line => JSON.parse(line))
-      .filter(e => e.customType === "async-result" || e.message?.role === "toolResult")
-      .map(e => e.message?.content ?? e.content)
-      .map(content => typeof content === "string" ? content : content.map(block => block.text).join(""))
-      .filter(text => text.includes('status="completed"') && text.includes(challenge.expected));
-    assert.ok(results.length === 1 && matchesChallenge(parent, pin, "OK"), "child result was not delivered to parent");
+    const results = taskResultEnvelopes(parent.file);
+    const returned = new RegExp(`<output>\\s*${challenge.expected}\\s*</output>`);
+    assert.ok(results.length === 1 && TASK_RESULT_DONE.test(results[0]) && returned.test(results[0]),
+      "expected exactly one completed task returning the child answer");
+    assert.ok(matchesChallenge(parent, pin, "OK"), "parent did not complete on its pinned model");
     assert.equal(calls, 1, "expected one live child request");
     assert.equal(JSON.parse(readFileSync(root.stateFile, "utf8")).counters.slow, 1, "fallback consumed the wrong slot");
   } finally {

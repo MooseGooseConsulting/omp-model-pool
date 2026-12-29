@@ -28,7 +28,8 @@ for (const { id, prompt, context, subagent, expected } of cases) {
     const values = Object.keys(request.questions.skill.criteria).map(key => answer?.probabilities?.[key]);
     if (result?.model !== model || answer?.type !== "choice" ||
         values.some(p => !Number.isFinite(p) || p < 0 || p > 1) ||
-        Math.abs(1 - values.reduce((a, b) => a + b)) > 0.005) throw Error("invalid native choice");
+        // Each probability may be rounded to the nearest hundredth.
+        Math.abs(1 - values.reduce((a, b) => a + b)) > 0.005 * values.length + 1e-9) throw Error("invalid native choice");
     const threshold = subagent ? DEFAULT_SUBAGENT_THRESHOLD : DEFAULT_THRESHOLD;
     const actual = pick(result.answers, candidates, threshold).picked[0]?.skill.name ?? null;
     if (actual !== expected) console.log(JSON.stringify({ id, expected, actual }));

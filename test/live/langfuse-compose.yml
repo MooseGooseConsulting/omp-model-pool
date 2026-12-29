@@ -7,7 +7,7 @@
 #     postgres pinned to exact patch tags; MinIO pinned by digest (upstream
 #     tracks a floating chainguard tag); ClickHouse keeps upstream's pin.
 #   * Only langfuse-web publishes a host port, bound to 127.0.0.1 on
- #     a dynamically assigned port. Other services are reachable only inside the
+#     a dynamically assigned port. Other services are reachable only inside the
 #     compose network (upstream publishes localhost ports for them; an
 #     ephemeral CI stack does not need them on the host).
 #   * restart: "no" instead of "always" — nothing may resurrect after teardown.
@@ -49,7 +49,7 @@ services:
       LANGFUSE_S3_MEDIA_UPLOAD_REGION: ${LANGFUSE_S3_MEDIA_UPLOAD_REGION:-auto}
       LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: ${LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID:-minio}
       LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY:?}
-      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: ${LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT:-http://localhost:9090}
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://minio:9000
       LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: ${LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE:-true}
       LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: ${LANGFUSE_S3_MEDIA_UPLOAD_PREFIX:-media/}
       REDIS_HOST: ${REDIS_HOST:-redis}

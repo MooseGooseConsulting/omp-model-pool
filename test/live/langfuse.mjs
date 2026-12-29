@@ -43,7 +43,9 @@ assert.ok(parsedBase.hostname === "127.0.0.1" || parsedBase.hostname === "localh
 assert.ok(!parsedBase.username && !parsedBase.password, "LANGFUSE_LIVE_BASE_URL must not embed credentials");
 const baseUrl = parsedBase.origin;
 const authHeader = `Basic ${Buffer.from(`${publicKey}:${secretKey}`).toString("base64")}`;
-scrubValues.push(publicKey, secretKey, authHeader, authHeader.slice("Basic ".length));
+const basicToken = authHeader.slice("Basic ".length);
+const otlpHeader = `Authorization=${encodeURIComponent(authHeader)}`;
+scrubValues.push(publicKey, secretKey, authHeader, basicToken, encodeURIComponent(basicToken));
 
 const readbackTimeoutMs = Number(process.env.LANGFUSE_LIVE_READBACK_TIMEOUT_MS ?? 180_000);
 assert.ok(Number.isInteger(readbackTimeoutMs) && readbackTimeoutMs > 0, "LANGFUSE_LIVE_READBACK_TIMEOUT_MS must be a positive integer");
@@ -202,7 +204,7 @@ try {
       NO_PROXY: "127.0.0.1,localhost",
       OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "false",
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `${baseUrl}/api/public/otel/v1/traces`,
-      OTEL_EXPORTER_OTLP_TRACES_HEADERS: `Authorization=Basic%20${encodeURIComponent(authHeader.slice("Basic ".length))}`,
+      OTEL_EXPORTER_OTLP_TRACES_HEADERS: otlpHeader,
       LANGFUSE_BASE_URL: baseUrl,
       LANGFUSE_PUBLIC_KEY: publicKey,
       LANGFUSE_SECRET_KEY: secretKey,
@@ -252,7 +254,7 @@ try {
   // sandbox-local .env here) so neither reader depends on the other.
   writeFileSync(path.join(root.agentDir, ".env"), [
     `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${baseUrl}/api/public/otel/v1/traces`,
-    `OTEL_EXPORTER_OTLP_TRACES_HEADERS=Authorization=Basic%20${encodeURIComponent(authHeader.slice("Basic ".length))}`,
+    `OTEL_EXPORTER_OTLP_TRACES_HEADERS=${otlpHeader}`,
     "",
   ].join("\n"), "utf8");
 
@@ -273,7 +275,7 @@ try {
       [...root.ompArgs.filter(arg => arg !== "--no-skills"), "--model", `${FIXTURE_PROVIDER}/pin`, "-p", promptText],
       { env: root.env, cwd: root.workDir, timeoutMs: 30_000 },
     );
-    assert.equal(run.code, 0, run.stderr ? scrub(run.stderr.slice(-500)) : "OMP did not exit normally");
+    assert.equal(run.code, 0, run.stderr ? scrub(run.stderr) : "OMP did not exit normally");
     assert.match(run.stdout, /fixture done/, "OMP did not finish the turn");
     assert.equal(judgments.length, judgmentsBefore + 1, "OMP consulted the judge exactly once for this prompt");
     assert.ok(String(judgments.at(-1)?.state?.request ?? "").includes(canary), "the judge request did not carry this phase's prompt");
