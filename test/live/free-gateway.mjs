@@ -61,7 +61,7 @@ function positiveIntegerOr(value, fallback) {
 
 /**
  * Render the sandbox `models.yml`: one provider entry per provider that owns a
- * member of the trio, with only the verified concrete catalog ids as static
+ * member of the supplied routes, with only the verified concrete catalog ids as static
  * rows and the per-run dummy bearer. The public catalog selectors are recorded
  * in comments; OMP only ever sees the `smoke-…` names.
  */
@@ -146,7 +146,7 @@ function readRequestBody(req, limit = MAX_BODY_BYTES) {
 /**
  * Start the relay on a random loopback port.
  *
- * `routes` are the verified trio from free-routes; `providerKeys` maps
+ * `routes` are the verified routes from free-routes; `providerKeys` maps
  * kilo/openrouter to the invoking environment's real keys or the explicit
  * anonymous Kilo sentinel. Keys leave only in outbound authorization headers. `fetchImpl` exists
  * for the offline unit tests; production callers use the platform default.

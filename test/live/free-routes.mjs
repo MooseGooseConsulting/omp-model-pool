@@ -14,7 +14,7 @@
 //     prefix, URL, whitespace, or upstream pin);
 //   * nothing here ever picks a paid or "price unknown" fallback: an
 //     unverifiable route is a skip, a proven-unfree or malformed explicit
-//     route is a failure, and automatic selection below three candidates is
+//     route is a failure, and automatic selection below two candidates is
 //     a skip.
 /** 15 seconds: provider catalogs are cheap GETs; anything slower is unavailable. */
 export const CATALOG_TIMEOUT_MS = 15_000;
@@ -38,7 +38,9 @@ export const PROVIDERS = {
   openrouter: {
     name: "openrouter",
     envKey: "OPENROUTER_API_KEY",
-    modelsUrl: "https://openrouter.ai/api/v1/models",
+    // The account-filtered catalog: a restricted inference key sees only
+    // the free routes it may actually call. Fetched with the bearer below.
+    modelsUrl: "https://openrouter.ai/api/v1/models/user",
     chatUrl: "https://openrouter.ai/api/v1/chat/completions",
     requireIsFreeFlag: false,
   },
@@ -180,8 +182,7 @@ export function catalogEntryVerdict(entry, provider) {
 }
 
 /**
- * Parse one `OMP_LIVE_ROUTES` value — exactly three distinct selectors, in the
- * order pinned start, pool entry B, pool entry A. Invalid content fails; it
+ * Parse one `<provider>/<catalog-id>` selector. Invalid content fails; it
  * must never silently fall through to automatic selection.
  */
 export function parseRouteSelector(selector) {
@@ -206,12 +207,18 @@ export function parseRouteSelector(selector) {
   return { ok: true, route: { selector, provider, catalogId, entry: undefined } };
 }
 
+/**
+ * Parse `OMP_LIVE_ROUTES`: two distinct selectors (pool entry B, pool entry
+ * A), or the historical three (leading start, pool entry B, pool entry A).
+ * The consumer takes the last two as the pool. Selectors keep supplied
+ * order; duplicates are invalid.
+ */
 export function parseExplicitRoutes(raw) {
   const parts = raw.split(",").map((part) => part.trim()).filter((part) => part.length > 0);
-  if (parts.length !== 3) {
+  if (parts.length !== 2 && parts.length !== 3) {
     return {
       ok: false,
-      reason: `OMP_LIVE_ROUTES must list exactly three selectors — pinned start, pool entry B, pool entry A — comma-separated (got ${parts.length})`,
+      reason: `OMP_LIVE_ROUTES must list two selectors — pool entry B, pool entry A — or the historical three with a leading start, comma-separated (got ${parts.length})`,
     };
   }
   const routes = [];
@@ -308,14 +315,17 @@ function supportsSmokeChat(entry) {
 }
 
 /**
- * Pick the smoke trio: `[pin, pool entry B, pool entry A]` (public selectors).
+ * Pick the smoke routes (public selectors).
  *
- * With `OMP_LIVE_ROUTES` set it must be exactly three verified selectors;
- * malformed input fails, and a well-formed selection the provider could not
- * verify (no credential, unreachable catalog, id absent from a fetched
- * catalog) skips rather than picking another route. Without the override, both
- * cataloged providers are ranked together. The first two run inference; the
- * third supplies only the starting pin. Anything less is a skip with reasons.
+ * With `OMP_LIVE_ROUTES` set it must be two verified selectors, or the
+ * historical three; every supplied selector is verified and returned in
+ * supplied order (the consumer takes the last two as the pool). Malformed
+ * input fails, and a well-formed selection the provider could not verify
+ * (no credential, unreachable catalog, id absent from a fetched catalog)
+ * skips rather than picking another route. Without the override, both
+ * cataloged providers' verified, distinct free text-chat candidates are
+ * ranked together and exactly the two best are selected. Anything less
+ * than two candidates is a skip with reasons.
  */
 export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs } = {}) {
   const rawOverride = typeof userEnv.OMP_LIVE_ROUTES === "string" ? userEnv.OMP_LIVE_ROUTES : "";
@@ -403,12 +413,11 @@ export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs
       }
     }
   }
-  if (candidates.length < 3) {
+  if (candidates.length < 2) {
     const detail = [...notes, `only ${candidates.length} verifiably free text-chat route(s) across the available catalogs`];
     return { status: "skip", routes: [], reason: detail.filter(Boolean).join("; ") };
   }
-  const [first, second, pin] = rankFreeRoutes(candidates);
-  return { status: "ok", routes: [pin, first, second], reason: "" };
+  return { status: "ok", routes: rankFreeRoutes(candidates).slice(0, 2), reason: "" };
 }
 
 /**

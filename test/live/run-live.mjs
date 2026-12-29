@@ -13,9 +13,9 @@
 //     to a loopback relay. Real provider credentials stay in this process and
 //     are forwarded only by the relay, only for admitted, allowlisted
 //     requests. Before any proxied inference, `omp models --json` must already
-//     list all three isolated selectors, so OMP cannot silently fall back to a
+//     list every supplied isolated selector, so OMP cannot silently fall back to a
 //     paid or unverified route.
-//   * rotation: two fresh main runs over the shared [B, A] cursor change
+//   * rotation: two fresh main runs over the shared persisted cursor change
 //     models (evidence = the model OMP recorded on the assistant turn, plus a
 //     matching wire request through the relay), and an exact resume of the
 //     second run does not re-rotate. Persisted cursors are asserted exactly.
@@ -129,15 +129,15 @@ function collectSandboxTranscripts(isolated, started) {
 }
 
 /**
- * Drive the verified trio end to end inside the already-prepared sandbox.
+ * Drive the verified pool routes end to end inside the already-prepared sandbox.
  *
- * The two fresh runs share the persisted [B, A] cursor and the relay's
+ * The two fresh runs share the persisted cursor and the relay's
  * per-route request log; the resume phase only runs when the second fresh run
  * genuinely succeeded. Skips require the relay to have observed a matching
  * admitted request; missing transcripts, unexpected models, unadmitted routes,
  * and wrong persisted cursors are failures.
  */
-async function runSmokeTrio({ isolated, gateway, smokePool }) {
+async function runSmokePool({ isolated, gateway, smokePool }) {
   let run2TranscriptFile;
   let cursor = 0;
 
@@ -337,7 +337,7 @@ async function main() {
 
   let isolated;
   let gateway;
-  let verifiedTrio = [];
+  let verifiedRoutes = [];
   try {
     // Isolation first, manifest before any probing: an interrupted or skipped
     // run still leaves a secret-free audit trail inside its own temp root.
@@ -377,14 +377,13 @@ async function main() {
       record("free route discovery", selection.status, selection.reason);
       return;
     }
-    const trio = selection.routes;
-    verifiedTrio = trio;
-    const [pin, poolB, poolA] = [trio[0].selector, trio[1].selector, trio[2].selector];
-    const providerSummary = [...new Set(trio.map((route) => route.provider))].join(" + ");
+    const routes = selection.routes;
+    verifiedRoutes = routes;
+    const providerSummary = [...new Set(routes.map((route) => route.provider))].join(" + ");
     record(
       "free route discovery",
       "pass",
-      `pinned start ${pin}, pool rotates [${poolB}, ${poolA}] (providers: ${providerSummary})${selection.reason ? ` — ${selection.reason}` : ""}`,
+      `pool rotates [${routes.slice(-2).map((route) => route.selector).join(", ")}] (providers: ${providerSummary})${selection.reason ? ` — ${selection.reason}` : ""}`,
     );
 
     // Relay up before anything else is generated: models.yml needs the port.
@@ -392,23 +391,23 @@ async function main() {
     // anonymous sentinel can send a request without a provider key.
     const providerKeys = {};
     for (const provider of ["kilo", "openrouter"]) {
-      if (verifiedTrio.some((route) => route.provider === provider)) {
+      if (verifiedRoutes.some((route) => route.provider === provider)) {
         providerKeys[provider] = await resolveProviderCredential(provider);
       }
     }
-    gateway = await createFreeGateway({ routes: trio, providerKeys, log: (line) => console.log(line) });
+    gateway = await createFreeGateway({ routes, providerKeys, log: (line) => console.log(line) });
     writeFileSync(
       path.join(isolated.agentDir, "models.yml"),
-      renderSmokeProvidersYaml({ routes: trio, bearer: gateway.bearer, port: gateway.port }),
+      renderSmokeProvidersYaml({ routes, bearer: gateway.bearer, port: gateway.port }),
       "utf8",
     );
 
     // Final pool wiring, set before the first spawn (the listing run below
     // runs with --no-extensions and cannot touch it).
-    const smokePin = toSmokeSelector(pin);
-    const smokePool = [toSmokeSelector(poolB), toSmokeSelector(poolA)];
-    const isolatedTrio = [smokePin, ...smokePool];
-    if (isolatedTrio.some((s) => s === null)) {
+    // Register every supplied route; only the last two rotate in the pool.
+    const isolatedSelectors = routes.map((route) => toSmokeSelector(route.selector));
+    const smokePool = isolatedSelectors.slice(-2);
+    if (isolatedSelectors.some((s) => s === null)) {
       record("isolated selector translation", "fail", "a verified route did not translate to a smoke- provider");
       return;
     }
@@ -417,7 +416,7 @@ async function main() {
       persistCounters: true,
     });
 
-    // Gate: the isolated registry must already list all three selectors before
+    // Gate: the isolated registry must already list every supplied selector before
     // either prompt runs, so no run can silently fall back to a paid route.
     const listed = await runOmp(
       ["models", "--json", "--no-extensions", "--config", isolated.overlayFile],
@@ -426,7 +425,7 @@ async function main() {
     const selectors = Array.isArray(parseJsonOutput(listed.stdout)?.models)
       ? parseJsonOutput(listed.stdout).models.map((m) => (typeof m?.selector === "string" ? m.selector : "")).filter((s) => s.length > 0)
       : [];
-    const missing = isolatedTrio.filter((selector) => !selectors.includes(selector));
+    const missing = isolatedSelectors.filter((selector) => !selectors.includes(selector));
     if (listed.code !== 0 || missing.length > 0) {
       record(
         "isolated model registry lists all smoke selectors",
@@ -437,9 +436,9 @@ async function main() {
       );
       return;
     }
-    record("isolated model registry lists all smoke selectors", "pass", isolatedTrio.join(", "));
+    record("isolated model registry lists all smoke selectors", "pass", isolatedSelectors.join(", "));
 
-    await runSmokeTrio({ isolated, gateway, smokePool });
+    await runSmokePool({ isolated, gateway, smokePool });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     record("live smoke", "fail", `crashed without a staged result: ${message.slice(0, 200)}`);
@@ -478,8 +477,8 @@ async function main() {
             finishedAt: new Date().toISOString(),
             credentialEnvOverrides: keyPresence,
             routes: {
-              public: verifiedTrio.map((route) => route.selector),
-              providers: [...new Set(verifiedTrio.map((route) => route.provider))],
+              public: verifiedRoutes.map((route) => route.selector),
+              providers: [...new Set(verifiedRoutes.map((route) => route.provider))],
             },
             relay: gateway === undefined ? undefined : gateway.snapshot(),
             results,

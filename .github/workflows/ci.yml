@@ -10,11 +10,20 @@ on:
   schedule:
     - cron: "17 11 * * *"
   workflow_dispatch:
+    inputs:
+      live_provider:
+        description: Also verify real inference (requires an approved openrouter-live branch)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  live:
+    if: github.event_name == 'workflow_dispatch' && inputs.live_provider
+    uses: ./.github/workflows/live-provider.yml
+
   # scripts/hooks/pre-push runs typecheck and unit tests before a push. CI repeats the unit
   # tests from a clean install on Linux and Windows, because the packages have Windows-only
   # code paths and tests, and runs the real-OMP loopback E2E on both systems.

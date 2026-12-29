@@ -189,19 +189,25 @@ the issue "CI fails on the latest OMP". Release publishing waits for passing CI.
 OMP_LIVE_KILO_ANONYMOUS=1 OMP_LIVE_REQUIRE_INFERENCE=1 npm run test:live
 ```
 
-The separate **Live provider smoke** workflow runs on `main` daily in this
-repository and supports manual dispatch. Its default source is Kilo's public
-anonymous gateway. It tests model-pool rotation and resume with real streaming
-inference on catalog-verified free models.
+The **Live provider smoke** workflow runs daily on `main` and on manual
+dispatch. To run it alongside both offline jobs, check **Also verify real
+inference** when starting **CI**. Neither PRs nor ordinary CI dispatches
+receive the live credential.
+
+Set `OPENROUTER_API_KEY` in the `openrouter-live` GitHub environment, restricted
+to `main`. Use an inference key with a $0 limit including BYOK, never a management
+key. The job checks that limit before running. It discovers two free models from
+OpenRouter's account-filtered catalog on each run. If a model retires, another
+eligible model can replace it without a code change. If the key's allowlist
+leaves fewer than two, refresh it in OpenRouter; the job won't use paid routes.
 
 - routes must be marked free by the provider's own catalog (`isFree` for Kilo)
   *and* carry all-zero monetary fields. Live catalogs return prices as strings
   (`"0"`), so zero is accepted as a number or a numeric string; `"-1"`, blank,
   boolean and null pricing are unknown, never free. IDs must be concrete
   `owner/model:free` entries — routing aliases and upstream pins are rejected;
-- for authenticated runs, export `KILO_API_KEY` or `OPENROUTER_API_KEY`. The
-  workflow can read optional Actions secrets under those names. Credentials
-  stay in the relay process and out of the sandbox;
+- locally, export `KILO_API_KEY` or `OPENROUTER_API_KEY` for authenticated runs,
+  or use the anonymous Kilo command above. The sandbox never receives these keys;
 - a test-only loopback relay admits only the allowlisted chat path and exact
   model id, forwards only `messages`, `model`, `stream` and a bounded
   `max_tokens`, and never retries. The sandbox sees only the verified free rows;
@@ -214,9 +220,10 @@ complete against the selected real models. An unavailable catalog, a rate
 limit, or too few free routes can leave the workflow red even when offline CI
 is green. Local runs without strict mode report provider unavailability as a skip.
 
-`OMP_LIVE_ROUTES=a,b,c` pins the trio (pin, B, A); each is still verified, and a
-malformed or proven-unfree selection fails instead of silently choosing
-another route.
+`OMP_LIVE_ROUTES=provider/owner/b:free,provider/owner/a:free` fixes the rotation
+order instead of discovering models. A third selector at the front is also
+accepted for existing configurations. Every selector is verified, and malformed
+or proven-unfree selections fail instead of silently choosing another route.
 
 ## API (tests / hosts)
 
