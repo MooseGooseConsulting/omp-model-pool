@@ -3339,9 +3339,9 @@ function describeApplyFailure(context: string, selector: string, result: ApplyMo
 // Interactive command surface (`/model-pool`).
 //
 // The command is a convenience layer over the same engine the hooks use: it
-// never changes the round-robin policy, never advances a counter, and never
-// edits OMP's own role or settings files: a pool takes effect only where the
-// operator selects `pool/<name>`. All dialogs are optional members of
+// never changes the round-robin policy and never advances a counter. A pool
+// takes effect only where the operator selects `pool/<name>`; the editor can
+// set a role for them, through OMP's settings store. All dialogs are optional members of
 // the host's UI surface, so every entry point degrades to a notification rather
 // than assuming a dialog is available.
 // ---------------------------------------------------------------------------

@@ -148,7 +148,7 @@ own catalog again.
 
 ## Create and assign a pool
 
-Run `/model-pool edit cheap-coders` and add the models you want to rotate through. In OMP’s role settings, select `pool/cheap-coders` for the role that should use it. You can also select the pool directly with `/model` or `--model pool/cheap-coders`.
+Run `/model-pool edit cheap-coders` and choose the models you want to rotate through. Then highlight the pool’s name and press `r` to use it for a role. You can also select the pool directly with `/model` or `--model pool/cheap-coders`.
 
 When upgrading, explicitly assign any pool you used to apply by role name. See the [model-pool guide](packages/model-pool/README.md) for configuration, rotation, fallback and migration details.
 

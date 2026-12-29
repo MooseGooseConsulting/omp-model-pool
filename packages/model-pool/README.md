@@ -167,10 +167,38 @@ authoritative.
 ## Commands
 
 The extension registers one user command, `/model-pool` (registered as
-`model-pool`). With no argument it opens a menu: **Switch Current Model**,
-**Edit Pools**, **Status**, **Doctor**, and **Help**. It also accepts the
-arguments `pick`, `edit [pool]`, `status`, `doctor`, and `help`; unknown
+`model-pool`). With no argument it opens the pool editor. It also accepts the
+arguments `edit [pool]`, `pick`, `status`, `doctor`, and `help`; unknown
 arguments print usage and change nothing.
+
+### Pool editor
+
+The editor shows every pool and its models as one list, with the roles and
+agents that use each pool and the model its next pick starts on. Highlight a
+row with ↑/↓ (Tab goes to the next pool) and press a key; the bottom line lists
+the ones that work on that row.
+
+- **On a model:** Enter swaps it for another, `a` adds one below it, Space picks
+  it up so ↑/↓ can carry it and Space drops it, ←/→ change its thinking level,
+  `f` turns the Fast tier on or off where OMP has one, and `d` removes it.
+- **On a pool:** `a` adds a model at the end, `r` uses the pool for a role, and
+  `d` deletes the pool after asking.
+- **Anywhere:** `u` undoes the last change made in this editor, and Esc closes it.
+
+`edit <pool>` opens on that pool, or creates it by choosing its first model.
+Every change is saved as its own transaction when a file is authoritative (see
+*Automatic saving*), and the `pool/<name>` models are re-registered at once, so
+a new pool appears in `/model` without a restart.
+
+`r` saves the role through OMP's own settings, as `/model` does. A new `default`
+role applies to new sessions; the current one keeps its model. "Used by" covers
+roles, agent files and `task.agentModelOverrides`, not fallback chains.
+
+The screen needs OMP's terminal UI. In RPC mode, or if this OMP cannot load it,
+`/model-pool` uses OMP's selection dialogs instead, with a menu for the editor,
+`pick`, `status`, `doctor` and `help`; those cannot assign roles or undo.
+
+### Other commands
 
 `pick` switches the active model of the **main** session only. It requires an
 interactive session, refuses while the session is busy, lists the authenticated
@@ -179,14 +207,6 @@ authenticated membership immediately before applying, and reports success only
 after the host confirms the new active model. Selecting the current model is a
 no-op. It never touches pools or counters and never switches a child session's
 model.
-
-`edit` opens the pool editor. It accepts an existing pool or a new name and
-offers **Add Model**, **Change thinking level**, **Remove Entry**, **Move Earlier**, **Move Later**,
-**Delete Pool**, and **Back**. Each accepted edit is saved as its own
-transaction when a file is authoritative (see *Automatic saving*), and the
-`pool/<name>` models are re-registered at once, so a new pool appears in
-`/model` without a restart. Creating a pool assigns it nowhere; select it where
-you want it.
 
 `status` includes the parent session's recorded child dispatches: the role
 when supplied, the pool, the selected member and its slot. A dispatch records

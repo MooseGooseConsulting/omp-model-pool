@@ -199,7 +199,8 @@ function screen(editor: PoolEditor, host: EditorHost, rows: number, note: string
     const used = host.usedBy(mode.pool);
     foot.push([{ t: `Delete ${mode.pool}?`, s: "warning strong" }, { t: used.length === 0 ? " Nothing uses it." : ` ${used.join(", ")} will stop finding it.`, s: "warning" }]);
   } else foot.push(editor.status === undefined ? [{ t: " " }] : [{ t: editor.status.text, s: editor.status.tone }]);
-  foot.push(editor.hints().flatMap(([key, what]): Line => [{ t: key, s: "accent" }, { t: ` ${what}   `, s: "muted" }]));
+  // No-break spaces keep a key with its label when the line wraps.
+  foot.push(editor.hints().flatMap(([key, what]): Line => [{ t: key, s: "accent" }, { t: `\u00a0${what.replaceAll(" ", "\u00a0")}   `, s: "muted" }]));
   // Two rows spare: the hints may wrap on a narrow terminal.
   const height = Math.max(3, rows - head.length - foot.length - 2);
   editor.page = height;
