@@ -147,8 +147,8 @@ function readRequestBody(req, limit = MAX_BODY_BYTES) {
  * Start the relay on a random loopback port.
  *
  * `routes` are the verified trio from free-routes; `providerKeys` maps
- * kilo/openrouter to the invoking environment's real keys and never leaves
- * this module except inside outbound authorization headers. `fetchImpl` exists
+ * kilo/openrouter to the invoking environment's real keys or the explicit
+ * anonymous Kilo sentinel. Keys leave only in outbound authorization headers. `fetchImpl` exists
  * for the offline unit tests; production callers use the platform default.
  */
 export async function createFreeGateway({
@@ -200,7 +200,8 @@ export async function createFreeGateway({
     }
     const provider = match[1];
     const upstreamKey = providerKeys?.[provider];
-    if (typeof upstreamKey !== "string" || upstreamKey.trim().length === 0) {
+    const anonymous = provider === "kilo" && upstreamKey === "";
+    if (!anonymous && (typeof upstreamKey !== "string" || upstreamKey.trim().length === 0)) {
       return respondJson(res, 500, "smoke relay: no upstream credential for this provider (suite misconfiguration)");
     }
     const auth = req.headers.authorization;
@@ -273,7 +274,7 @@ export async function createFreeGateway({
         headers: {
           "content-type": "application/json",
           accept: "text/event-stream",
-          authorization: `Bearer ${upstreamKey.trim()}`,
+          ...(!anonymous && { authorization: `Bearer ${upstreamKey.trim()}` }),
         },
         body: JSON.stringify(forwarded),
         redirect: "error",

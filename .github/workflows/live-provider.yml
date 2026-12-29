@@ -1,0 +1,42 @@
+name: Live provider smoke
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "43 12 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  live-provider:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'workflow_dispatch' || github.repository == 'MooseGooseConsulting/omp-model-pool')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install and build dependencies
+        run: |
+          npm ci
+          npm run build
+      - name: Install OMP
+        id: omp
+        uses: ./.github/actions/install-omp
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Run the free provider smoke test
+        run: node test/live/run-live.mjs
+        env:
+          OMP_BIN: ${{ steps.omp.outputs.path }}
+          OMP_LIVE_REQUIRE_INFERENCE: "1"
+          OMP_LIVE_KILO_ANONYMOUS: "1"
+          KILO_API_KEY: ${{ secrets.KILO_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}

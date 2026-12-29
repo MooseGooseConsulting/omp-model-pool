@@ -5,6 +5,8 @@
 //     (KILO_API_KEY, OPENROUTER_API_KEY); they are never
 //     printed, never placed in the sandbox child environment, and never
 //     written to disk;
+//   * OMP_LIVE_KILO_ANONYMOUS=1 permits public Kilo access when no Kilo key
+//     was supplied. Anonymous requests pass the same free-route checks;
 //   * a route is serviced only when the provider's live catalog proves it
 //     free: an explicit `:free` marker, a zero prompt/completion price (the
 //     live APIs send prices as strings, so a numeric string equal to zero is
@@ -27,8 +29,8 @@ export const PROVIDERS = {
   kilo: {
     name: "kilo",
     envKey: "KILO_API_KEY",
-    modelsUrl: "https://api.kilo.ai/api/gateway/models",
-    chatUrl: "https://api.kilo.ai/api/gateway/chat/completions",
+    modelsUrl: "https://ai-gateway.kilo.ai/api/v1/models",
+    chatUrl: "https://ai-gateway.kilo.ai/api/v1/chat/completions",
     // Kilo marks its free tier in the row itself; the `:free` id suffix in its
     // catalog is a convention of the upstream ids it proxies.
     requireIsFreeFlag: true,
@@ -61,14 +63,13 @@ export function envProviderKey(env, kind) {
 /**
  * Resolve the suite's credential for `kind` ("kilo" | "openrouter").
  *
- * The invoking environment's explicit var (`KILO_API_KEY` …) is the only
- * source. A missing or empty var yields `undefined`, which every consumer
- * reports as "no credential for <kind>" — a skip, never an error and never a
- * print.
+ * A named key takes precedence. The empty-string sentinel authorizes public
+ * Kilo access only when opted in. Undefined means the provider must be skipped.
  */
 export async function resolveProviderCredential(kind, env = process.env) {
   const key = envProviderKey(env, kind);
-  return key.length > 0 ? key : undefined;
+  if (key.length > 0) return key;
+  return kind === "kilo" && env.OMP_LIVE_KILO_ANONYMOUS === "1" ? "" : undefined;
 }
 
 /** Extra money-bearing pricing fields: when present, they must be zero too. */
@@ -298,6 +299,14 @@ export function rankFreeRoutes(routes) {
   });
 }
 
+/** The smoke protocol sends text and always caps the reply with max_tokens. */
+function supportsSmokeChat(entry) {
+  const outputs = entry.architecture?.output_modalities;
+  const parameters = entry.supported_parameters;
+  return (!Array.isArray(outputs) || outputs.includes("text"))
+    && (!Array.isArray(parameters) || parameters.includes("max_tokens"));
+}
+
 /**
  * Pick the smoke trio: `[pin, pool entry B, pool entry A]` (public selectors).
  *
@@ -305,8 +314,8 @@ export function rankFreeRoutes(routes) {
  * malformed input fails, and a well-formed selection the provider could not
  * verify (no credential, unreachable catalog, id absent from a fetched
  * catalog) skips rather than picking another route. Without the override, both
- * cataloged providers are ranked together and the top three are taken;
- * anything less is a skip with concrete reasons.
+ * cataloged providers are ranked together. The first two run inference; the
+ * third supplies only the starting pin. Anything less is a skip with reasons.
  */
 export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs } = {}) {
   const rawOverride = typeof userEnv.OMP_LIVE_ROUTES === "string" ? userEnv.OMP_LIVE_ROUTES : "";
@@ -315,19 +324,22 @@ export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs
     if (!parsed.ok) return { status: "fail", routes: [], reason: parsed.reason };
 
     const providersNeeded = [...new Set(parsed.routes.map((route) => route.provider))];
+    const providerKeys = new Map();
     for (const provider of providersNeeded) {
-      if (((await resolveProviderCredential(provider, userEnv)) ?? "").length === 0) {
+      const key = await resolveProviderCredential(provider, userEnv);
+      if (key === undefined) {
         return {
           status: "skip",
           routes: [],
           reason: `cannot verify ${provider} route(s): no credential for ${provider}`,
         };
       }
+      providerKeys.set(provider, key);
     }
     const catalogs = new Map();
     for (const provider of providersNeeded) {
       const got = await fetchProviderCatalog(provider, {
-        apiKey: (await resolveProviderCredential(provider, userEnv)) ?? "",
+        apiKey: providerKeys.get(provider),
         fetchImpl,
         timeoutMs,
       });
@@ -351,6 +363,9 @@ export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs
       }
       const verdict = catalogEntryVerdict(entry, route.provider);
       if (!verdict.free) return { status: "fail", routes: [], reason: `${route.selector}: ${verdict.reason}` };
+      if (!supportsSmokeChat(entry)) {
+        return { status: "fail", routes: [], reason: `${route.selector}: does not advertise bounded text chat` };
+      }
     }
     return { status: "ok", routes: parsed.routes, reason: "OMP_LIVE_ROUTES override verified against the provider catalogs" };
   }
@@ -358,8 +373,8 @@ export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs
   const notes = [];
   const catalogs = new Map();
   for (const provider of PROVIDER_NAMES) {
-    const apiKey = (await resolveProviderCredential(provider, userEnv)) ?? "";
-    if (apiKey.length === 0) {
+    const apiKey = await resolveProviderCredential(provider, userEnv);
+    if (apiKey === undefined) {
       notes.push(`${provider} skipped: no credential for ${provider}`);
       continue;
     }
@@ -380,7 +395,7 @@ export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs
     for (const entry of rows) {
       if (!isRecord(entry)) continue;
       const verdict = catalogEntryVerdict(entry, provider);
-      if (!verdict.free) continue;
+      if (!verdict.free || !supportsSmokeChat(entry)) continue;
       const route = { selector: `${provider}/${entry.id}`, provider, catalogId: entry.id, entry };
       if (!seen.has(route.selector)) {
         seen.add(route.selector);
@@ -389,10 +404,11 @@ export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs
     }
   }
   if (candidates.length < 3) {
-    const detail = [...notes, `only ${candidates.length} verifiably free route(s) across the credentialed catalogs`];
+    const detail = [...notes, `only ${candidates.length} verifiably free text-chat route(s) across the available catalogs`];
     return { status: "skip", routes: [], reason: detail.filter(Boolean).join("; ") };
   }
-  return { status: "ok", routes: rankFreeRoutes(candidates).slice(0, 3), reason: "" };
+  const [first, second, pin] = rankFreeRoutes(candidates);
+  return { status: "ok", routes: [pin, first, second], reason: "" };
 }
 
 /**

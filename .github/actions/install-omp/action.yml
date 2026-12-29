@@ -1,0 +1,50 @@
+name: Install latest OMP
+description: Download and checksum-verify the latest OMP release for this runner
+outputs:
+  path:
+    description: Absolute path to the OMP binary
+    value: ${{ steps.install.outputs.path }}
+  tag:
+    description: Upstream release tag
+    value: ${{ steps.install.outputs.tag }}
+runs:
+  using: composite
+  steps:
+    - name: Fetch and verify OMP
+      id: install
+      shell: pwsh
+      run: |
+        if ($env:RUNNER_ARCH -ne 'X64') {
+          throw "Unsupported OMP runner architecture: $env:RUNNER_ARCH"
+        }
+        $asset = switch ($env:RUNNER_OS) {
+          'Linux' { 'omp-linux-x64' }
+          'Windows' { 'omp-windows-x64.exe' }
+          default { throw "Unsupported OMP runner operating system: $env:RUNNER_OS" }
+        }
+        $repo = 'can1357/oh-my-pi'
+        $tag = gh release view --repo $repo --json tagName --jq .tagName
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($tag)) {
+          throw 'Could not resolve the latest OMP release'
+        }
+        $directory = Join-Path $env:RUNNER_TEMP "omp-release-$([guid]::NewGuid())"
+        New-Item -ItemType Directory -Path $directory | Out-Null
+        gh release download "$tag" --repo $repo --dir $directory --pattern $asset --pattern SHA256SUMS.txt
+        if ($LASTEXITCODE -ne 0) { throw "Could not download OMP $tag for $env:RUNNER_OS" }
+
+        $binary = Join-Path $directory $asset
+        $pattern = '^([0-9a-fA-F]{64})  ' + [regex]::Escape($asset) + '$'
+        $entries = @(Select-String -LiteralPath (Join-Path $directory 'SHA256SUMS.txt') -Pattern $pattern)
+        if ($entries.Count -ne 1) { throw "Expected one SHA-256 entry for $asset in OMP $tag" }
+        $expected = $entries[0].Matches[0].Groups[1].Value
+        if ((Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -ine $expected) {
+          throw "SHA-256 verification failed for $asset from OMP $tag"
+        }
+        if ($env:RUNNER_OS -eq 'Linux') {
+          chmod +x -- $binary
+          if ($LASTEXITCODE -ne 0) { throw "Could not make $asset executable" }
+        }
+        Write-Output "Verified $asset from OMP $tag"
+        "path=$binary" >> $env:GITHUB_OUTPUT
+        "tag=$tag" >> $env:GITHUB_OUTPUT
+        "Verified OMP $tag ($asset) for $env:RUNNER_OS." >> $env:GITHUB_STEP_SUMMARY

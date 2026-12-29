@@ -29,6 +29,8 @@ import {
   PROVIDER_NAMES,
   PROVIDERS,
   rankFreeRoutes,
+  resolveProviderCredential,
+  selectRoutes,
 } from "./free-routes.mjs";
 import {
   createFreeGateway,
@@ -237,6 +239,47 @@ test("explicit OMP_LIVE_ROUTES must be three distinct verified selectors", () =>
   assert.equal(parseRouteSelector("mid-dash,comma:free").ok, false);
 });
 
+test("Kilo's public catalog is opt-in and supplies only verified free routes", async () => {
+  const freeRows = ["owner/one:free", "owner/two:free", "owner/three:free"].map(id => ({
+    id,
+    isFree: true,
+    pricing: { prompt: "0", completion: "0" },
+  }));
+  const paid = { ...freeRows[0], id: "owner/paid:free", pricing: { prompt: "1", completion: "1" } };
+  const toolsOnly = { ...freeRows[0], id: "owner/toolcall-1b:free", supported_parameters: ["tools"] };
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true, json: async () => ({ data: [paid, toolsOnly, ...freeRows] }) };
+  };
+  const publicKilo = { OMP_LIVE_KILO_ANONYMOUS: "1" };
+  assert.equal((await selectRoutes({}, { fetchImpl })).status, "skip");
+  assert.equal(calls.length, 0);
+  assert.equal(await resolveProviderCredential("openrouter", publicKilo), undefined);
+  assert.equal(await resolveProviderCredential("kilo", { ...publicKilo, KILO_API_KEY: REAL_KILO_KEY }), REAL_KILO_KEY);
+
+  const selected = await selectRoutes(publicKilo, { fetchImpl });
+  assert.equal(selected.status, "ok");
+  assert.deepEqual(new Set(selected.routes.map(route => route.catalogId)), new Set(freeRows.map(row => row.id)));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://ai-gateway.kilo.ai/api/v1/models");
+  assert.equal(Object.hasOwn(calls[0].options.headers, "authorization"), false);
+
+  const explicit = await selectRoutes({
+    ...publicKilo,
+    OMP_LIVE_ROUTES: "kilo/owner/one:free,kilo/owner/two:free,kilo/owner/paid:free",
+  }, { fetchImpl });
+  assert.equal(explicit.status, "fail");
+  assert.match(explicit.reason, /nonzero/);
+
+  const unsupported = await selectRoutes({
+    ...publicKilo,
+    OMP_LIVE_ROUTES: "kilo/owner/one:free,kilo/owner/two:free,kilo/owner/toolcall-1b:free",
+  }, { fetchImpl });
+  assert.equal(unsupported.status, "fail");
+  assert.match(unsupported.reason, /bounded text chat/);
+});
+
 test("ranking keeps the pre-existing order across providers", () => {
   // paramBillions only matches digits immediately followed by "b" (so
   // "deepseek-r1" has no recognizable bill and sorts last), then nonreasoning
@@ -411,6 +454,34 @@ test("admitted requests forward exactly four fields to the fixed provider base",
 
       // SSE bytes and content type reached the client untouched.
       assert.equal(response.text, "data: hello\n\ndata: [DONE]\n\n");
+    },
+  );
+});
+
+test("anonymous relay access omits Authorization only for Kilo and denies paid models", async () => {
+  const calls = [];
+  await withGateway(
+    {
+      routes: SMOKE_SELECTORS,
+      providerKeys: { kilo: "", openrouter: "" },
+      fetchImpl: sseUpstream(calls),
+    },
+    async gateway => {
+      const send = (provider, body) => postJson({
+        port: gateway.port,
+        urlPath: `/${provider}/v1/chat/completions`,
+        bearer: gateway.bearer,
+        body,
+      });
+      assert.equal((await send("openrouter", CHAT_BODY)).status, 500);
+      assert.equal((await send("kilo", { ...CHAT_BODY, model: "owner/paid-model" })).status, 403);
+      assert.equal(calls.length, 0);
+
+      assert.equal((await send("kilo", { ...CHAT_BODY, fallbacks: ["owner/paid-model"] })).status, 200);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].input, "https://ai-gateway.kilo.ai/api/v1/chat/completions");
+      assert.equal(Object.hasOwn(calls[0].init.headers, "authorization"), false);
+      assert.equal(Object.hasOwn(JSON.parse(calls[0].init.body), "fallbacks"), false);
     },
   );
 });

@@ -24,7 +24,6 @@ copies each plugin from the `main` branch into its own plugin cache, so a
 feature branch checked out on your machine never runs in your sessions.
 
 ```bash
-gh auth setup-git   # once, so git can read the private repository
 omp plugin marketplace add MooseGooseConsulting/omp-model-pool
 omp plugin install model-pool@omp-model-pool skill-hints@omp-model-pool search-guard@omp-model-pool rules@omp-model-pool
 ```
@@ -148,12 +147,10 @@ When upgrading, explicitly assign any pool you used to apply by role name. See t
 npm run test:e2e
 ```
 
-Deterministic and offline: a Node loopback server implements OpenAI-style
-`/v1/chat/completions` for a generated `agentDir/models.yml` provider, and a
-real installed OMP (in CI, the latest OMP release) runs against it. The native picker
-walkthrough uses Bun 1.4.4 to drive OMP in a pseudoterminal. No
-credentials and no network leave the process — the fixture is the only
-inference endpoint, and proxy variables point away from the internet.
+Real OMP runs with a temporary configuration and deterministic loopback
+fixtures for inference and MCP. The picker walkthrough uses Bun 1.4.4 to drive
+OMP in a pseudoterminal. The fixtures use synthetic prompts and dummy
+credentials.
 
 Every assertion is taken from the host's own record, never the extension's log:
 
@@ -171,45 +168,51 @@ Every assertion is taken from the host's own record, never the extension's log:
   zero typed inputs (exercising real `Bun.YAML` + `Bun.Glob`, automatic
   thinking-prompt skip for `reasoning: false`, and `Change thinking level…`)
   and chains two `omp -p` turns against the loopback server using the saved
-  `model-pool.json`.
+  `model-pool.json`;
+- skill-hints calls OMP's native judge with a synthetic skill and forwards the
+  selected hint on the next chat request;
+- search-guard blocks a keyword-only query and lets a complete question reach
+  the local Tavily-shaped MCP server, both as a direct tool and through OMP's
+  default Bash command mounting;
+- the rules plugin installs from the marketplace into a temporary profile,
+  loads its prompt rules and calls the native judge for the scripted commit.
+  A later shell command with a message flag produces no rule warning.
 
-An absent binary, a timeout, a CLI error, a malformed transcript or a model
-mismatch fails the suite. CI downloads `omp-linux-x64` from the latest OMP
-release and checks it against that release's `SHA256SUMS.txt`, on every push
-and once a day, because machines install new OMP releases by themselves. A
-failed daily run opens or comments on the issue "CI fails on the latest OMP",
-and nothing is released until CI passes again.
+CI downloads the latest upstream Linux x64 and Windows x64 OMP binaries and
+checks each against the release's `SHA256SUMS.txt`. It runs the suite on pull
+requests, pushes to `main`, and daily. A failed daily run opens or comments on
+the issue "CI fails on the latest OMP". Release publishing waits for passing CI.
 
-## Live gateway smoke test (optional)
+## Live gateway smoke test
 
 ```bash
-npm run test:live
+OMP_LIVE_KILO_ANONYMOUS=1 OMP_LIVE_REQUIRE_INFERENCE=1 npm run test:live
 ```
 
-The only check that talks to a real provider. It is deliberately narrow and
-free-only:
+The separate **Live provider smoke** workflow runs on `main` daily in this
+repository and supports manual dispatch. Its default source is Kilo's public
+anonymous gateway. It tests model-pool rotation and resume with real streaming
+inference on catalog-verified free models.
 
 - routes must be marked free by the provider's own catalog (`isFree` for Kilo)
   *and* carry all-zero monetary fields. Live catalogs return prices as strings
   (`"0"`), so zero is accepted as a number or a numeric string; `"-1"`, blank,
   boolean and null pricing are unknown, never free. IDs must be concrete
   `owner/model:free` entries — routing aliases and upstream pins are rejected;
-- credentials come from `KILO_API_KEY` / `OPENROUTER_API_KEY` when exported.
-  Credentials are environment-only: they are never extracted from OMP's
-  configuration or profile, a key is never printed, never written to disk and
-  never placed in the sandbox environment;
+- for authenticated runs, export `KILO_API_KEY` or `OPENROUTER_API_KEY`. The
+  workflow can read optional Actions secrets under those names. Credentials
+  stay in the relay process and out of the sandbox;
 - a test-only loopback relay admits only the allowlisted chat path and exact
   model id, forwards only `messages`, `model`, `stream` and a bounded
-  `max_tokens` with the real bearer, and never retries; the sandbox knows only
-  the verified free rows, so no fallback can reach a paid model;
+  `max_tokens`, and never retries. The sandbox sees only the verified free rows;
 - two fresh processes rotate `[B, A]` using an explicit pool selector,
   asserting the assistant turn's recorded model and the durable cursor (`1`
   then `0`), then an exact `--resume` must not re-rotate.
 
-A provider failure may skip a turn only when the relay observed the matching
-admitted request, and a skip is reported as a skip — never as a pass. Missing
-credentials, unavailable catalogs or fewer than three verified free routes skip
-with the reason. Anything else that goes wrong fails.
+With `OMP_LIVE_REQUIRE_INFERENCE=1`, both rotations and the resume must
+complete against the selected real models. An unavailable catalog, a rate
+limit, or too few free routes can leave the workflow red even when offline CI
+is green. Local runs without strict mode report provider unavailability as a skip.
 
 `OMP_LIVE_ROUTES=a,b,c` pins the trio (pin, B, A); each is still verified, and a
 malformed or proven-unfree selection fails instead of silently choosing
