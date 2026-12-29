@@ -69,8 +69,16 @@ test("buildLangfuseAttributes gates payload capture and postLangfuseScore reject
   );
   assert.equal(ok, true);
   assert.equal(sent.url, "https://langfuse.example/api/public/scores");
-  assert.equal(JSON.parse(sent.init.body).name, "hint_followed");
-  assert.equal("id" in JSON.parse(sent.init.body), false);
+  assert.equal(sent.init.method, "POST");
+  assert.deepEqual(sent.init.headers, { "Content-Type": "application/json", Authorization: "Basic xyz" });
+  assert.deepEqual(JSON.parse(sent.init.body), {
+    traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+    observationId: "00f067aa0ba902b7",
+    name: "hint_followed",
+    value: 1,
+    dataType: "NUMERIC",
+    comment: "loaded:research",
+  });
 
   // A score sent with an id carries it, so Langfuse replaces an earlier score for the same hint.
   await postLangfuseScore(
@@ -78,7 +86,14 @@ test("buildLangfuseAttributes gates payload capture and postLangfuseScore reject
     { baseUrl: "https://langfuse.example", authHeader: "Basic xyz" },
     async (url, init) => { sent = { url, init }; return { ok: true }; },
   );
-  assert.equal(JSON.parse(sent.init.body).id, "skill-hints:hint_followed:00f067aa0ba902b7:research");
+  assert.deepEqual(JSON.parse(sent.init.body), {
+    id: "skill-hints:hint_followed:00f067aa0ba902b7:research",
+    traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+    observationId: "00f067aa0ba902b7",
+    name: "hint_followed",
+    value: 0,
+    dataType: "NUMERIC",
+  });
 });
 
 test("buildLangfuseAttributes sets the Langfuse session from a US-ASCII session id under 200 characters", () => {

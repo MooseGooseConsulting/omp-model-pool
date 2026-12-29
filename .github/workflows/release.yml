@@ -83,11 +83,7 @@ jobs:
               tag="$name-v$version"
               if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then continue; fi
               git show "$commit:$dir/CHANGELOG.md" > changelog.md 2> /dev/null || : > changelog.md
-              node --input-type=module -e "
-                import { readFileSync } from 'node:fs';
-                import { changelogSection } from './scripts/release/bump.mjs';
-                process.stdout.write(changelogSection(readFileSync('changelog.md', 'utf8'), process.argv[1]) || 'First release.');
-              " "$version" > notes.md
+              node scripts/release/bump.mjs --release-notes "$version" --changelog changelog.md > notes.md
               # One failed release does not stop the others; the run fails at the end.
               if gh release create "$tag" --repo "$REPO" --target "$commit" --title "$name: v$version" --notes-file notes.md; then
                 git tag "$tag" "$commit"

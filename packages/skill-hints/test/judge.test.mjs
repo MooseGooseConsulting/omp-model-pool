@@ -134,10 +134,18 @@ test("servedLeadModel handles Cloudflare Workers AI path prefixes, OpenAI decisi
   assert.equal(leadModelOutcome(luna, "google/gemini-decision-1", true), "rejected");
 });
 
-test("isValidSpanContext rejects empty and all-zero NonRecordingSpan IDs", () => {
+test("isValidSpanContext rejects empty, missing and all-zero NonRecordingSpan IDs", () => {
+  const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+  const spanId = "00f067aa0ba902b7";
   assert.equal(isValidSpanContext({ traceId: "00000000000000000000000000000000", spanId: "0000000000000000" }), false);
   assert.equal(isValidSpanContext({ traceId: "abcd1234", spanId: "00000000" }), false);
-  assert.equal(isValidSpanContext({ traceId: "4bf92f3577b34da6a3ce929d0e0e4736", spanId: "00f067aa0ba902b7" }), true);
+  // Each empty or missing ID must fail on its own, with the other ID independently valid.
+  assert.equal(isValidSpanContext({ traceId: "", spanId }), false);
+  assert.equal(isValidSpanContext({ traceId, spanId: "" }), false);
+  assert.equal(isValidSpanContext({ spanId }), false);
+  assert.equal(isValidSpanContext({ traceId }), false);
+  assert.equal(isValidSpanContext(undefined), false);
+  assert.equal(isValidSpanContext({ traceId, spanId }), true);
 });
 
 test("clipPrompt, shortenDescription, and failure tracker enforce boundaries", () => {

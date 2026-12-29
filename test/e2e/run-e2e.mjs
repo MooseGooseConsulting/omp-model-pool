@@ -192,26 +192,52 @@ function newTranscripts(beforeSet, isolated) {
   return sessionPaths(isolated).filter((f) => !beforeSet.has(f));
 }
 
+/**
+ * Counters from a v2 state file, or `undefined` when the file is absent.
+ *
+ * A present-but-malformed file throws instead of returning `undefined`:
+ * corrupt state is not evidence of "no advance". Absence is the only
+ * legitimate `undefined` outcome, so a no-advance check cannot pass on
+ * unreadable JSON, a wrong schema version, or a non-integer counter value.
+ */
 function readStateCounters(file) {
   if (!existsSync(file)) return undefined;
+  const malformed = (reason) => new Error(`malformed model-pool state file ${path.basename(file)}: ${reason}`);
   let doc;
   try {
     doc = JSON.parse(readFileSync(file, "utf8"));
   } catch {
-    return undefined;
+    throw malformed("invalid JSON");
   }
-  if (doc === null || typeof doc !== "object" || Array.isArray(doc)) return undefined;
-  if (doc.version !== 2) return undefined;
+  if (doc === null || typeof doc !== "object" || Array.isArray(doc)) throw malformed("top level is not an object");
+  if (doc.version !== 2) throw malformed(`unsupported version ${JSON.stringify(doc.version)}`);
   const counters = doc.counters;
-  if (counters === null || typeof counters !== "object" || Array.isArray(counters)) return undefined;
+  if (counters === null || typeof counters !== "object" || Array.isArray(counters)) throw malformed("counters is not an object");
+  for (const [role, value] of Object.entries(counters)) {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+      throw malformed(`counter ${JSON.stringify(role)} is not a non-negative integer`);
+    }
+  }
   return counters;
 }
 
 function readCursor(file, role) {
-  const counters = readStateCounters(file);
-  if (counters === undefined) return undefined;
-  const value = counters[role];
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+  return readStateCounters(file)?.[role];
+}
+
+/**
+ * Assert no cursor for `role` was persisted. An absent file and a valid v2
+ * file without `role` pass; a malformed present file fails this step
+ * (via `readStateCounters`), never passes as "no advance".
+ */
+function expectNoPersistedCursor(file, role, step) {
+  let counters;
+  try {
+    counters = readStateCounters(file);
+  } catch (err) {
+    throw new StepFailure(step, detailOf(err));
+  }
+  expect(counters?.[role] === undefined, step, `persisted ${role} cursor: ${String(counters?.[role])}`);
 }
 
 /** Flatten OMP's string-or-blocks message content to text. */
@@ -746,33 +772,24 @@ async function runBoundedScenario({ label, maxFallbacks, forced, childIdentity, 
 }
 
 async function caseBoundedChain() {
-  // (a) Extension default (maxFallbacks unset → 1): after the picked slot
-  // fails, exactly one fallback runs and the third entry is never attempted.
+  // (a) Extension default (maxFallbacks unset → 1): both the picked slot
+  // and the single permitted fallback fail, while the third entry stays
+  // available and would succeed. The chain must therefore stop after
+  // exactly one fallback rather than stop at a successful slow-b. A
+  // default cap of 0 never attempts slow-b; a cap of 2+ reaches `a`.
   await runBoundedScenario({
     label: "default cap",
-    forced: ["slow-a"],
-    childIdentity: "slow-b",
+    forced: ["slow-a", "slow-b"],
+    expectCompleted: false,
     assertWindow(attempts, step) {
       expect(
-        attempts.every((c) => c.model === "slow-a" || c.model === "slow-b"),
-        `${step}: the chain stayed inside the first two entries`,
+        attempts.every((c) => (c.model === "slow-a" || c.model === "slow-b") && c.outcome === "error"),
+        `${step}: default cap attempted the picked slot and exactly one fallback, both failing`,
         describeCaptures(attempts),
       );
       expect(
         !attempts.some((c) => c.model === "a"),
-        `${step}: default maxFallbacks 1 never reaches the third entry`,
-        describeCaptures(attempts),
-      );
-      const served = attempts.filter((c) => c.model === "slow-b" && c.outcome === "ok");
-      expect(
-        served.length === 1,
-        `${step}: exactly one successful slow-b child request`,
-        describeCaptures(attempts),
-      );
-      const last = attempts.at(-1);
-      expect(
-        last !== undefined && last.model === "slow-b" && last.outcome === "ok",
-        `${step}: no child request after the fallback success`,
+        `${step}: default maxFallbacks 1 never reaches the available third entry after the second failure`,
         describeCaptures(attempts),
       );
     },
@@ -1041,12 +1058,7 @@ async function caseFailOpenAndStrict() {
         "case 2b fail-open: fixture never received the dead selector",
         describeCaptures(capturesSince(captureStart)),
       );
-      const counters = readStateCounters(isolated.stateFile);
-      expect(
-        counters === undefined || counters.slow === undefined,
-        "case 2b fail-open: no slow cursor advance persisted",
-        JSON.stringify(counters ?? null),
-      );
+      expectNoPersistedCursor(isolated.stateFile, "slow", "case 2b fail-open: no slow cursor advance persisted");
     },
   );
 
@@ -1080,12 +1092,7 @@ async function caseFailOpenAndStrict() {
       const blocked = taskResultTexts(parents[0]).filter((t) => t.includes(STRICT_BLOCK_REASON));
       expect(blocked.length > 0, "case 2c strict: block reason surfaced to the parent", `${blocked.length} tool result(s) carried the reason`);
 
-      const counters = readStateCounters(isolated.stateFile);
-      expect(
-        counters === undefined || counters.slow === undefined,
-        "case 2c strict: no slow cursor advance persisted",
-        JSON.stringify(counters ?? null),
-      );
+      expectNoPersistedCursor(isolated.stateFile, "slow", "case 2c strict: no slow cursor advance persisted");
     },
   );
 }
@@ -1096,8 +1103,10 @@ async function caseFailOpenAndStrict() {
 
 /**
  * `omp --version` through the same allowlist discipline as every other
- * spawn: no owner environment, no owner state. A missing binary is only a
- * skip off-CI with no pinned OMP_BIN; anywhere it is pinned it must exist.
+ * spawn: no owner environment, no owner state. A missing binary (spawn
+ * ENOENT, not a timeout) is only a skip off-CI with no pinned OMP_BIN:
+ * anywhere it is pinned it must exist, and any other probe outcome —
+ * timeout, spawn failure, or nonzero exit — fails in `main`.
  */
 async function probeOmpBinary() {
   const probeEnv = {};
@@ -1118,6 +1127,10 @@ let fixture;
 async function main() {
   console.log(`e2e: deterministic real-OMP loopback suite (repo ${path.basename(repoRoot)})`);
   const beforeHashes = hashOwnerConfig();
+  // Best-effort cleanup only, not a check recorded here: sweep correctness
+  // (removes old abandoned layouts, spares young/ineligible roots) is
+  // proven against an isolated directory in test/live/isolated-env.test.mjs.
+  // This log line merely reports what that best-effort pass removed.
   const swept = sweepAbandonedRoots();
   if (swept.length > 0) console.log(`swept ${swept.length} abandoned run root(s) from earlier interrupted runs`);
 
@@ -1129,6 +1142,19 @@ async function main() {
     } else {
       record("omp binary available", "skip", "no OMP binary via OMP_BIN/PATH/bun install; install oh-my-pi to run the E2E locally");
     }
+    printSummary();
+    return;
+  }
+  if (probe.timedOut || probe.code !== 0) {
+    record(
+      "omp binary available",
+      "fail",
+      probe.timedOut
+        ? `omp --version timed out after ${PROCESS_TIMEOUT_MS / 1000}s`
+        : probe.code === null
+          ? `omp --version could not be executed (${path.basename(probe.bin)})`
+          : `omp --version exited ${probe.code}`,
+    );
     printSummary();
     return;
   }

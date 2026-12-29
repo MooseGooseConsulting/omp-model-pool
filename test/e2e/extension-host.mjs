@@ -26,7 +26,10 @@ async function withHost(name, fixture, test, overlayExtra = []) {
     writeModelsYaml(root.agentDir, fixture.port);
     await test(root);
   } finally {
-    if (!await root.cleanup()) console.warn(`Temporary OMP profile still in use: ${root.root}`);
+    if (!await root.cleanup()) {
+      console.error(`Temporary OMP profile still in use: ${root.root}`);
+      process.exitCode = 1;
+    }
   }
 }
 
@@ -86,7 +89,7 @@ async function searchGuard({ mounted = false } = {}) {
       ...(mounted ? [] : ["tools:", "  commands: false"]),
     ]);
   } finally {
-    await fixture.close();
+    assert.equal(await fixture.close(), true, "loopback fixture closed");
   }
   console.log(`PASS search-guard: real OMP intercepted the ${mounted ? "mounted command" : "direct tool"} before MCP`);
 }
@@ -94,6 +97,7 @@ async function searchGuard({ mounted = false } = {}) {
 async function skillHints() {
   const judgments = [];
   const turns = [];
+  let judgePicksNone = false;
   const fixture = await startLoopbackFixture({
     scriptedReply(body) {
       if (JSON.stringify(body.messages).includes(skillPrompt)) {
@@ -111,11 +115,14 @@ async function skillHints() {
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString());
     judgments.push(body);
+    const criteria = body.questions?.skill?.criteria ?? {};
+    const noneKey = Object.hasOwn(criteria, "none") ? "none" : "__no_skill__";
+    const winner = judgePicksNone ? noneKey : skill;
     const probabilities = Object.fromEntries(
-      Object.keys(body.questions?.skill?.criteria ?? {}).map(key => [key, key === skill ? 1 : 0]),
+      Object.keys(criteria).map(key => [key, key === winner ? 1 : 0]),
     );
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-      answers: { skill: { type: "choice", choice: skill, confidence: 1, probabilities } },
+      answers: { skill: { type: "choice", choice: winner, confidence: 1, probabilities } },
       usage: { input_tokens: 5, output_tokens: 1 },
     }));
   });
@@ -148,30 +155,47 @@ async function skillHints() {
         "",
         "Fixture skill body.",
       ].join("\n"));
-      await prompt(root, root.ompArgs.filter(arg => arg !== "--no-skills"), skillPrompt);
-      assert.equal(judgments.length, 1, "OMP sent one native judgment request");
-      const [judgment] = judgments;
-      assert.equal(judgment.state.request, skillPrompt);
-      assert.equal(judgment.questions.skill.type, "choice");
-      assert.ok(Object.hasOwn(judgment.questions.skill.criteria, skill), "the installed synthetic skill was offered to the judge");
-      assert.equal(turns.length, 1, "OMP completed one chat request");
-      assert.match(JSON.stringify(turns[0].messages), /read skill:\/\/fixture-calibration/, "OMP forwarded the selected hint to the chat model");
+      // Positive control, then a true negative: the same prompt and judge
+      // request, but the fixture puts probability 1 on "none" instead of the
+      // skill. The judge is consulted exactly once per prompt either way;
+      // only the injected hint differs.
+      const exercise = async expectedHint => {
+        judgePicksNone = !expectedHint;
+        const judgmentsBefore = judgments.length;
+        const turnsBefore = turns.length;
+        await prompt(root, root.ompArgs.filter(arg => arg !== "--no-skills"), skillPrompt);
+        assert.equal(judgments.length, judgmentsBefore + 1, "OMP consulted the judge for this prompt");
+        const judgment = judgments[judgmentsBefore];
+        assert.equal(judgment.state.request, skillPrompt);
+        assert.equal(judgment.questions.skill.type, "choice");
+        assert.ok(Object.hasOwn(judgment.questions.skill.criteria, skill), "the installed synthetic skill was offered to the judge");
+        const noneKey = Object.hasOwn(judgment.questions.skill.criteria, "none") ? "none" : "__no_skill__";
+        assert.ok(Object.hasOwn(judgment.questions.skill.criteria, noneKey), "the judge was offered an explicit none option");
+        assert.equal(turns.length, turnsBefore + 1, "OMP completed one chat request");
+        const chat = JSON.stringify(turns[turnsBefore].messages);
+        if (expectedHint) {
+          assert.match(chat, /read skill:\/\/fixture-calibration/, "OMP forwarded the selected hint to the chat model");
+          assert.match(chat, /Matched skill\(s\) for this turn/, "the hint intro reached the chat model");
+        } else {
+          assert.doesNotMatch(chat, /read skill:\/\/fixture-calibration/, "no hint was injected when the judge chose none");
+          assert.doesNotMatch(chat, /Matched skill\(s\) for this turn/, "no hint intro was injected when the judge chose none");
+        }
+      };
+      await exercise(true);
+      await exercise(false);
     }, ["skillful: false", "modelRoles:", "  judge: judge-fixture/select"]);
   } finally {
     judge.closeAllConnections();
-    await new Promise(resolve => judge.close(resolve));
-    await fixture.close();
+    const judgeError = await new Promise(resolve => judge.close(error => resolve(error)));
+    assert.equal(judgeError, undefined, "judge fixture closed");
+    assert.equal(await fixture.close(), true, "loopback fixture closed");
   }
-  console.log("PASS skill-hints: real OMP resolved a native choice and sent the hint");
+  console.log("PASS skill-hints: real OMP resolved a native choice, sent the hint, and withheld it when the judge chose none");
 }
 
 const version = await runOmp(["--version"], { timeoutMs: 5_000 });
-if (version.code === 0) {
-  await skillHints();
-  await searchGuard();
-  await searchGuard({ mounted: true });
-} else if (process.env.CI || process.env.OMP_BIN) {
-  throw new Error("OMP is required for the extension host E2E");
-} else {
-  console.log("SKIP extension host E2E: no OMP binary available");
-}
+assert.equal(version.code, 0, `OMP binary available for the extension host E2E: ${version.stderr.slice(-500)}`);
+assert.match(version.stdout.trim(), /\b\d+\.\d+\.\d+\b/, "OMP reported a version");
+await skillHints();
+await searchGuard();
+await searchGuard({ mounted: true });

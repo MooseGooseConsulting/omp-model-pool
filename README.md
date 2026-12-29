@@ -103,10 +103,11 @@ One pull request is one release. There is no separate release pull request.
    request. A hand-set version that a title could also produce (the next
    minor or patch, or the next major from 1.0 on) is taken as the workflow's
    and follows the title.
-3. **Wait for the Version bump check and CI, then merge.** The merge is the
-   release: machines with `marketplace.autoUpdate auto` install a plugin when
-   its version on `main` goes up. A pull request merged before the bump
-   commit lands ships without a version change.
+3. **Wait for both platform checks and `verify-versions` on the final commit.**
+   The latter uses the base branch's calculator to check the PR title, versions,
+   lock and changelogs. If the bump bot pushes a correction, its new head
+   needs its own checks. Standalone machines using `marketplace.autoUpdate auto`
+   can pick up a version increase on `main` before a GitHub tag exists.
 4. **After CI passes on `main`, the Release workflow tags each new version**
    at the merge that introduced it and publishes a GitHub release with its
    changelog section, for example `omp-skill-hints-v0.4.0`. A version that
@@ -141,6 +142,18 @@ Run `/model-pool edit cheap-coders` and add the models you want to rotate throug
 
 When upgrading, explicitly assign any pool you used to apply by role name. See the [model-pool guide](packages/model-pool/README.md) for configuration, rotation, fallback and migration details.
 
+## What CI proves
+
+Linux and Windows compile the TypeScript packages and run the Node tests
+and host scenarios below. Coverage upload is reporting, not a quality threshold.
+The direct-pool test reads back the saved edit. A missing cursor is distinct
+from a malformed state file. The rule tests check the command's side effect,
+and both rules and hints exercise a negative judgment as well as a positive one.
+Scripted replies verify delivery, not the quality of a model's decisions.
+
+For historical comparison only: [the pre-enforcement audit at `2fcc38f`](docs/deterministic-audit.md)
+grades the old assertions, including ones since replaced.
+
 ## End-to-end test against a real OMP (offline)
 
 ```bash
@@ -152,10 +165,10 @@ fixtures for inference and MCP. The picker walkthrough uses Bun 1.4.4 to drive
 OMP in a pseudoterminal. The fixtures use synthetic prompts and dummy
 credentials.
 
-Every assertion is taken from the host's own record, never the extension's log:
+These checks use transcripts, HTTP captures, stored configuration and tool results:
 
 - a fresh session rotates a `[B, A]` pool, asserting the assistant turn ran on
-  `B` with `reasoning_effort: "high"`, then on `A` with no effort, and that the
+  `B` with `reasoning_effort: "high"`, then on `A` without inheriting `high`, and that the
   durable cursor reads `1` then `0`;
 - an exact `--resume` of the second transcript adds one turn on `A` and leaves
   the cursor at `0`;
@@ -165,7 +178,7 @@ Every assertion is taken from the host's own record, never the extension's log:
 - a pool whose only entry is unavailable leaves the spawn on its pinned model
   (fail open) without a wire request for the missing entry;
 - `test/e2e/picker-rpc.mjs` drives `/model-pool` over `omp --mode rpc` with
-  zero typed inputs (exercising real `Bun.YAML` + `Bun.Glob`, automatic
+  a typed pool name and menu selections (exercising real `Bun.YAML` + `Bun.Glob`, automatic
   thinking-prompt skip for `reasoning: false`, and `Change thinking level…`)
   and chains two `omp -p` turns against the loopback server using the saved
   `model-pool.json`;

@@ -493,12 +493,21 @@ describe("main-session rotation", () => {
 
   it("does not rotate a main session that selected an ordinary model", async () => {
     const { pi, handlers, setModels } = makeHarness();
-    mod.default(pi, { pools: { default: ["p/x", "p/y"] }, enableMainSessionRotation: false });
+    mod.default(pi, { pools: { default: ["p/x", "p/y"] } });
     await handlers.session_start(
       { type: "session_start" },
       mainCtx(makeModels(["p/x", "p/y"], "p/x"), [], freshHeader()),
     );
     assert.deepEqual(setModels, [], "ordinary model selection does not consume a pool");
+    assert.equal(mod.getCounters().default ?? 0, 0, "ordinary selection does not advance the pool cursor");
+    // Control, same config and harness: selecting the pool itself does
+    // rotate, so the empty result above is the ordinary selection, not a
+    // configuration that disables rotation or a dead harness.
+    await handlers.session_start(
+      { type: "session_start" },
+      poolCtx("default", makeModels(["p/x", "p/y"]), [], freshHeader()),
+    );
+    assert.deepEqual(appliedIds(setModels), ["p/x"], "pool selection rotates under the same config");
   });
 
   it("does nothing when the main role pool is unconfigured", async () => {
@@ -874,13 +883,22 @@ describe("cross-process counter persistence (opt-in)", () => {
   it("rejects the whole state when a single counter entry is invalid", async () => {
     const { dir, file } = tmpStateFile();
     try {
-      fs.writeFileSync(file, JSON.stringify({ version: 2, counters: { slow: "4" } }));
+      // `other: 1` is valid and nonzero: dropping only the malformed `slow`
+      // entry would keep it and pick p/d for pool/other, while rejecting the
+      // whole file falls back to a fresh cursor and picks p/c.
+      fs.writeFileSync(file, JSON.stringify({ version: 2, counters: { slow: "4", other: 1 } }));
       const { pi, handlers, logs } = makeHarness();
-      mod.default(pi, { pools: { slow: ["p/a", "p/b"] }, persistCounters: true, stateFile: file });
-      const r = await handlers.before_subagent_spawn(ev, subCtx(makeModels(["p/a", "p/b"])));
+      mod.default(pi, { pools: { slow: ["p/a", "p/b"], other: ["p/c", "p/d"] }, persistCounters: true, stateFile: file });
+      const models = makeModels(["p/a", "p/b", "p/c", "p/d"]);
+      const r = await handlers.before_subagent_spawn(ev, subCtx(models));
       assert.equal(headOf(r.model), "p/a");
+      const other = await handlers.before_subagent_spawn(
+        { ...ev, modelRole: "@other", patterns: ["pool/other"] },
+        subCtx(models),
+      );
+      assert.equal(headOf(other.model), "p/c", "the valid sibling entry is rejected with the malformed file, not kept");
       assert.ok(logs.some(([level, msg]) => level === "warn" && msg.includes("persisted counter")));
-      assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).counters.slow, "4"); // untouched
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { version: 2, counters: { slow: "4", other: 1 } }); // untouched
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -889,12 +907,15 @@ describe("cross-process counter persistence (opt-in)", () => {
   it("rejects a state file with no declared version", async () => {
     const { dir, file } = tmpStateFile();
     try {
-      fs.writeFileSync(file, JSON.stringify({ counters: { slow: 4 } }));
-      const { pi, handlers } = makeHarness();
+      // 5 is nonzero and odd: accepting it would pick p/b (5 % 2), so p/a
+      // proves the versionless cursor was rejected, not merely not rewritten.
+      fs.writeFileSync(file, JSON.stringify({ counters: { slow: 5 } }));
+      const { pi, handlers, logs } = makeHarness();
       mod.default(pi, { pools: { slow: ["p/a", "p/b"] }, persistCounters: true, stateFile: file });
       const r = await handlers.before_subagent_spawn(ev, subCtx(makeModels(["p/a", "p/b"])));
       assert.equal(headOf(r.model), "p/a");
-      assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { counters: { slow: 4 } });
+      assert.ok(logs.some(([level, msg]) => level === "warn" && msg.includes("persisted counter")));
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { counters: { slow: 5 } });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

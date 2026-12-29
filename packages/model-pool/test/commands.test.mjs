@@ -620,12 +620,41 @@ describe("/model-pool status, doctor, help", () => {
     const beforeCounters = counters();
     const ctx = host.mainCtx(host.models(["p/a"]));
 
-    await runCommand(host, "status", ctx);
-    await runCommand(host, "doctor", ctx);
-    await runCommand(host, "help", ctx);
+    // Capture each command's output immediately after it runs, so a swapped,
+    // empty or garbled per-command text cannot hide behind the others.
+    const outputs = {};
+    for (const name of ["status", "doctor", "help"]) {
+      const notifiedBefore = host.notified.length;
+      const logsBefore = host.logs.length;
+      await runCommand(host, name, ctx);
+      assert.equal(host.notified.length, notifiedBefore + 1, `${name} emits exactly one notification`);
+      const [text, type] = host.notified.at(-1);
+      assert.equal(type, "info", `${name} notifies as info`);
+      assert.ok(
+        host.logs.slice(logsBefore).some(([level, msg]) => level === "info" && msg === `[model-pool] ${text}`),
+        `${name} logs the text it notifies`,
+      );
+      outputs[name] = text;
+    }
 
-    assert.ok(host.logs.some(([level, msg]) => level === "info" && msg.includes("[model-pool]")));
-    assert.ok(host.notified.length >= 3);
+    assert.match(outputs.status, /^config: /m);
+    assert.match(outputs.status, /pools: pool\/slow\[2\]/);
+    assert.match(outputs.status, / {2}pool\/slow: 1\. p\/a {2}2\. p\/missing/);
+    assert.match(outputs.status, /current model: unknown/);
+    assert.match(outputs.status, /counters \(process-local\): \{\}/);
+    assert.doesNotMatch(outputs.status, /unavailable: p\/missing/, "status is not doctor output");
+
+    assert.match(outputs.doctor, /registry: registry readable, 1 authenticated model\(s\)/);
+    assert.match(outputs.doctor, /pool\/slow:\n {2}ok: p\/a — authenticated as p\/a\n {2}unavailable: p\/missing — unresolved/);
+    assert.doesNotMatch(outputs.doctor, /counters \(process-local\)/, "doctor is not status output");
+
+    assert.match(outputs.help, /^\/model-pool — round-robin model pool/m);
+    assert.match(outputs.help, /\bpick\s+switch the current main-session model/);
+    assert.match(outputs.help, /\bedit \[pool\]\s+add, remove, reorder or delete pools/);
+    assert.match(outputs.help, /\bstatus\s+show the active configuration and pools/);
+    assert.match(outputs.help, /\bdoctor\s+per-entry authentication diagnosis/);
+    assert.doesNotMatch(outputs.help, /authenticated as|pool\/slow\[2\]/, "help is not status or doctor output");
+
     assert.deepEqual(pools(), beforePools);
     assert.deepEqual(counters(), beforeCounters);
   });

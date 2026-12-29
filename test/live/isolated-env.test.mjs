@@ -13,11 +13,18 @@
 // No sockets, no OMP spawn, no real credentials: everything here is local disk.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { createIsolatedEnv, writeRunManifest } from "./isolated-env.mjs";
+import {
+  createIsolatedEnv,
+  diffManifests,
+  hashOwnerConfig,
+  ownerConfigFiles,
+  sweepAbandonedRoots,
+  writeRunManifest,
+} from "./isolated-env.mjs";
 
 const POOL_CONFIG = { pools: { default: ["fixture/a", "fixture/b"] }, persistCounters: true };
 
@@ -32,12 +39,14 @@ function makeRepoFixture() {
 /**
  * Plant `markers` on process.env and return a restore function. Values absent
  * before planting are deleted again; existing ones are put back verbatim.
+ * A marker value of `undefined` removes the variable for the duration.
  */
 function plantMarkers(markers) {
   const saved = new Map();
   for (const [key, value] of Object.entries(markers)) {
     saved.set(key, process.env[key]);
-    process.env[key] = value;
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
   }
   return () => {
     for (const [key, value] of saved) {
@@ -164,4 +173,90 @@ test("isolation never forwards marker owner variables and keeps sandbox paths pl
     rmSync(repoFixture, { recursive: true, force: true });
   }
   assert.equal(existsSync(isolated.root), false, "the sandbox root is removed after the test");
+});
+
+test("owner hashes cover model-pool config and state in the resolved agent dir", () => {
+  const agentDir = mkdtempSync(path.join(os.tmpdir(), "omp-owner-agent-"));
+  // Default profile with an explicit agent dir: the one place
+  // `ownerAgentDir()` resolves without any profile. No real owner file is
+  // read or written — every path below is inside this throwaway dir.
+  const restore = plantMarkers({
+    OMP_PROFILE: undefined,
+    PI_PROFILE: undefined,
+    PI_CONFIG_DIR: undefined,
+    PI_CODING_AGENT_DIR: agentDir,
+  });
+  try {
+    const names = ["config.yml", "settings.json", "models.yml", "mcp.json", "model-pool.json", "model-pool-state.json"];
+    for (const name of names) writeFileSync(path.join(agentDir, name), `${name}\n`, "utf8");
+
+    const files = ownerConfigFiles();
+    assert.deepEqual(files.map((f) => f.name), names, "the hashed set includes model-pool.json and model-pool-state.json");
+    assert.deepEqual(
+      files.map((f) => f.file),
+      names.map((n) => path.join(agentDir, n)),
+      "every hashed file resolves inside the resolved (default-profile) agent dir",
+    );
+
+    const before = hashOwnerConfig();
+    assert.deepEqual(Object.keys(before).sort(), [...names].sort());
+    for (const name of names) assert.match(before[name], /^[0-9a-f]{64}$/, `${name} must be SHA-256 hashed, not skipped/absent`);
+    assert.deepEqual(diffManifests(before, hashOwnerConfig()), [], "unchanged files produce no diff");
+
+    writeFileSync(path.join(agentDir, "model-pool-state.json"), "advanced counters\n", "utf8");
+    assert.deepEqual(
+      diffManifests(before, hashOwnerConfig()),
+      ["model-pool-state.json"],
+      "a rewritten pool state file is detected by name",
+    );
+
+    writeFileSync(path.join(agentDir, "model-pool.json"), "{}\n", "utf8");
+    assert.deepEqual(
+      diffManifests(before, hashOwnerConfig()),
+      ["model-pool.json", "model-pool-state.json"],
+      "a rewritten pool config file is detected by name",
+    );
+  } finally {
+    restore();
+    rmSync(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("sweepAbandonedRoots removes only old well-formed abandoned layouts in the given dir", () => {
+  // Isolated directory injected via `dir`: the real OS temp dir is never
+  // scanned by this test, and only roots created below are ever removed.
+  const parent = mkdtempSync(path.join(os.tmpdir(), "omp-sweep-test-"));
+  try {
+    const twoHoursAgo = new Date(Date.now() - 2 * 3_600_000);
+    const makeDir = (name, layout, aged) => {
+      const full = path.join(parent, name);
+      mkdirSync(full, { recursive: true });
+      if (layout !== null) mkdirSync(path.join(full, layout));
+      if (aged) utimesSync(full, twoHoursAgo, twoHoursAgo);
+      return full;
+    };
+    const oldWork = makeDir("omp-live-aB3xY9", "work", true);
+    const oldSessions = makeDir("omp-live-Cd4Ef6", "sessions", true);
+    const youngWork = makeDir("omp-live-Gh7Ij8", "work", false);
+    const oldEmpty = makeDir("omp-live-Kl0Mn2", null, true);
+    const oldLongName = makeDir("omp-live-aB3xY9Z", "work", true);
+    const oldFile = path.join(parent, "omp-live-Op3Qr5");
+    writeFileSync(oldFile, "not a directory\n", "utf8");
+    utimesSync(oldFile, twoHoursAgo, twoHoursAgo);
+
+    const removed = sweepAbandonedRoots({ dir: parent, olderThanMs: 60_000 });
+    assert.deepEqual(
+      [...removed].sort(),
+      [oldWork, oldSessions].sort(),
+      "only old, exactly-named roots carrying the isolated layout are swept",
+    );
+    assert.equal(existsSync(oldWork), false, "the old abandoned work layout is gone");
+    assert.equal(existsSync(oldSessions), false, "the old abandoned sessions layout is gone");
+    for (const preserved of [youngWork, oldEmpty, oldLongName, oldFile]) {
+      assert.equal(existsSync(preserved), true, `${path.basename(preserved)} must survive the sweep`);
+    }
+    assert.deepEqual(sweepAbandonedRoots({ dir: path.join(parent, "missing"), olderThanMs: 0 }), [], "an unreadable sweep dir sweeps nothing");
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
 });
