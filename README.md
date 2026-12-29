@@ -113,8 +113,10 @@ One pull request is one release. There is no separate release pull request.
    both platforms, Live provider acceptance and Langfuse acceptance in the
    same attempt. A skip, partial rerun or newer green commit cannot substitute.
    Offline dispatches don't count. Use **Re-run all jobs** on the latest
-   full main run for that revision after an outage. Release
-   can backfill an earlier version with its own proof. It tags the merge
+   full main run for that revision after an outage. After successful full CI,
+   Release verifies the triggering revision even if no version changed.
+   Starting Release manually only scans for untagged versions. In either case
+   a backfill needs its own introducing revision's proof. It tags the merge
    (e.g. `omp-skill-hints-v0.4.0`) and publishes its changelog on GitHub,
    not npm. This gates release records, not marketplace access to `main`.
 
@@ -171,7 +173,8 @@ npm run test:e2e
 Real OMP runs with a temporary configuration and deterministic loopback
 fixtures for inference and MCP. The picker walkthrough uses Bun 1.4.4 to drive
 OMP in a pseudoterminal. The fixtures use synthetic prompts and dummy
-credentials.
+credentials. The marketplace test needs Git history through `6e735648`
+and `tar`. Its target is committed `HEAD`, not uncommitted files.
 
 These checks use transcripts, HTTP captures, stored configuration and tool results:
 
@@ -198,9 +201,11 @@ These checks use transcripts, HTTP captures, stored configuration and tool resul
 - the rules plugin installs from the marketplace into a temporary profile,
   loads its prompt rules and calls the native judge for the scripted commit.
   A later shell command with a message flag produces no rule warning;
-- a fresh profile installs all four plugins from a local marketplace built
-  from tracked sources, then upgrades each to a second synthetic version.
-  The suite checks installed versions and bytes, rendered rules, preserved
+- a fresh profile installs all four plugins from an unmodified Git archive
+  of the checked-out revision. A second profile upgrades the three published
+  `0.3.0` extensions to that same revision. Only the **starting** rules
+  package uses a synthetic older version because it has no previous release.
+  The suite checks installed versions, manifests and declared Git files, rendered rules, preserved
   pool state and the next model served without a source extension override.
   It doesn't test GitHub cloning, automatic rollout or fleet configuration.
 

@@ -62,8 +62,11 @@ jobs:
       # its tag (and fails the run at the end, without stopping the
       # other releases); the next release run retries it.
       - name: Tag and publish each new version with exact-commit proof
+        env:
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           failed=""
+          trigger_checked=false
           for pkg in packages/*/package.json; do
             dir=$(dirname "$pkg")
             name=$(jq -r .name "$pkg")
@@ -90,6 +93,7 @@ jobs:
               seen_versions="$seen_versions $version"
               tag="$name-v$version"
               if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then continue; fi
+              if [ "$commit" = "$CI_SHA" ]; then trigger_checked=true; fi
               if ! node scripts/release/proof.mjs --commit "$commit" --repo "$REPO"; then
                 failed="$failed $tag"
                 echo "- BLOCKED $tag at ${commit:0:7}: no exact-commit CI proof" >> "$GITHUB_STEP_SUMMARY"
@@ -107,6 +111,17 @@ jobs:
               fi
             done
           done
+          # A CI-only change has no new version. Exercise the same proof after
+          # processing independent backfills, never in place of their proof.
+          if [ -n "$CI_SHA" ] && [ "$trigger_checked" = false ]; then
+            if git merge-base --is-ancestor "$CI_SHA" HEAD &&
+               node scripts/release/proof.mjs --commit "$CI_SHA" --repo "$REPO"; then
+              echo "Verified full CI on $CI_SHA." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "Triggering revision $CI_SHA lacks full CI proof." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          fi
           if [ -n "$failed" ]; then
             echo "Not released:$failed. The next release run retries them." >> "$GITHUB_STEP_SUMMARY"
             exit 1
