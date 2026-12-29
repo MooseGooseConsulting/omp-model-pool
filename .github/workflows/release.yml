@@ -62,8 +62,17 @@ jobs:
       # its tag (and fails the run at the end, without stopping the
       # other releases); the next release run retries it.
       - name: Tag and publish each new version with exact-commit proof
+        env:
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           failed=""
+          # Exercise the real API gate even on a CI-only change with no version
+          # to publish. This never substitutes for a backfill's own proof.
+          if [ -n "$CI_SHA" ]; then
+            git merge-base --is-ancestor "$CI_SHA" HEAD
+            node scripts/release/proof.mjs --commit "$CI_SHA" --repo "$REPO"
+            echo "Verified full CI on $CI_SHA." >> "$GITHUB_STEP_SUMMARY"
+          fi
           for pkg in packages/*/package.json; do
             dir=$(dirname "$pkg")
             name=$(jq -r .name "$pkg")
@@ -90,7 +99,7 @@ jobs:
               seen_versions="$seen_versions $version"
               tag="$name-v$version"
               if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then continue; fi
-              if ! node scripts/release/proof.mjs --commit "$commit" --repo "$REPO"; then
+              if [ "$commit" != "$CI_SHA" ] && ! node scripts/release/proof.mjs --commit "$commit" --repo "$REPO"; then
                 failed="$failed $tag"
                 echo "- BLOCKED $tag at ${commit:0:7}: no exact-commit CI proof" >> "$GITHUB_STEP_SUMMARY"
                 continue
