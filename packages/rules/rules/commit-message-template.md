@@ -1,7 +1,7 @@
 ---
 description: Warn when a commit message omits why — trigger, approach over the closest alternative, deciding fact/cost — or fails to mark unrun checks untested
 condition:
-  - '(?:^|[;&|\n])[ \t]*git(?:[ \t]|\\\r?\n)+(?:(?:-[cC](?:[ \t]|\\\r?\n)+|--(?:git-dir|work-tree|namespace|config-env|super-prefix|attr-source)(?:=|(?:[ \t]|\\\r?\n)+))(?:"(?:\\.|[^"\\])*"|''[^'']*''|[^ \t\r\n;&|"''\\])+(?:[ \t]|\\\r?\n)+|(?:--(?:no-pager|paginate|no-replace-objects|bare)|-[pP])(?:[ \t]|\\\r?\n)+)*commit(?:[ \t]|\\\r?\n)+(?:(?!--(?:[ \t\r\n]|$))(?:"(?:\\.|[^"\\])*"|''[^'']*''|[^ \t\r\n;&|"''\\])+(?:[ \t]|\\\r?\n)+)*?(?:--(?:message|file)(?==|[ \t\r\n]|$)|-[a-zA-Z]*[mF])'
+  - '(?:^|[;&|\n]|[,{]"command"[ \t]*:[ \t]*")[ \t]*git(?:[ \t]|\\\r?\n|\\{3}(?:r\\)?n)+(?:(?:-[cC](?:[ \t]|\\\r?\n|\\{3}(?:r\\)?n)+|--(?:git-dir|work-tree|namespace|config-env|super-prefix|attr-source)(?:=|(?:[ \t]|\\\r?\n|\\{3}(?:r\\)?n)+))(?:"(?:\\.|[^"\\])*"|\\"(?:\\{3}"|\\{2}.|[^"\\])*\\"|''[^'']*''|[^ \t\r\n;&|"''\\])+(?:[ \t]|\\\r?\n|\\{3}(?:r\\)?n)+|(?:--(?:no-pager|paginate|no-replace-objects|bare)|-[pP])(?:[ \t]|\\\r?\n|\\{3}(?:r\\)?n)+)*commit(?:[ \t]|\\\r?\n|\\{3}(?:r\\)?n)+(?:(?!--(?:[ \t\r\n]|\\{3}(?:r\\)?n|"|$))(?:"(?:\\.|[^"\\])*"|\\"(?:\\{3}"|\\{2}.|[^"\\])*\\"|''[^'']*''|[^ \t\r\n;&|"''\\])+(?:[ \t]|\\\r?\n|\\{3}(?:r\\)?n)+)*?(?:--(?:message|file)(?==|[ \t\r\n"]|\\{3}(?:r\\)?n|$)|-[a-zA-Z]*[mF])'
   - '\.commit\(\s*\\?["''`]'
 question: "Does this output make, draft, or report a commit whose message body omits why — trigger, chosen approach over the closest alternative, deciding fact/cost — or fails to mark unrun checks as untested?"
 scope:
@@ -10,7 +10,7 @@ scope:
 repeatMode: always
 ---
 
-<!-- OMP loads this rule from rules@omp-model-pool. The regex gates the model judge. See the package README to migrate an older loose copy. -->
+<!-- OMP loads this rule from rules@omp-model-pool. The regex gates the model judge and accepts Bash arguments serialized as JSON as well as plain command text. See the package README to migrate an older loose copy. -->
 
 For every commit, the subject says what changed and the body says why. Delete any body line that adds nothing; never pad a commit to fill the format. The reason for the change is the point of the body, so a commit whose body only restates the diff is incomplete.
 

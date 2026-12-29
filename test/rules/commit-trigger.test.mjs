@@ -13,14 +13,18 @@ test("the shipped commit rule matches common Git and eval commit forms", () => {
     'git commit -m "explain the why"',
     'git -C "my repo" --no-pager commit -amfix',
     "git --git-dir=.git --work-tree . commit -Fmsg.txt",
+    'git -C "C:\\work\\repo" commit -mfix',
     'git -c user.name="Jane Doe" commit --message="fix"',
     "git commit --file msg.txt",
     "git commit \\\n  -m fix",
+    "git commit \\\r\n  -m fix",
     'cd repo && git commit -m "message with ; and &&"',
     'repo.commit("a message")',
   ];
   for (const command of commands) {
-    assert.ok(conditions.some(condition => condition.test(command)), command);
+    for (const input of [command, JSON.stringify({ command })]) {
+      assert.ok(conditions.some(condition => condition.test(input)), input);
+    }
   }
 });
 
@@ -35,6 +39,8 @@ test("the shipped commit rule ignores arguments to other shell commands", () => 
     "git log --format=oneline",
   ];
   for (const command of commands) {
-    assert.ok(conditions.every(condition => !condition.test(command)), command);
+    for (const input of [command, JSON.stringify({ command })]) {
+      assert.ok(conditions.every(condition => !condition.test(input)), input);
+    }
   }
 });
