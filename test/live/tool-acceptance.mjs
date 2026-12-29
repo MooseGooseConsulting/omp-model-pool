@@ -22,8 +22,9 @@ export async function verifyToolRoundTrip(route, apiKey, fetchImpl = fetch) {
   if (!Array.isArray(parameters) || !parameters.includes("tools")) fail("route does not advertise tools");
   if (typeof apiKey !== "string" || apiKey.trim().length === 0) fail("OpenRouter credential is required");
   if (typeof fetchImpl !== "function") fail("request failed");
-  const signal = AbortSignal.timeout(TIMEOUT_MS);
   const post = async (body) => {
+    const phase = body.tools ? "function call" : "tool result";
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
     let response;
     try {
       response = await fetchImpl(CHAT_URL, {
@@ -32,13 +33,17 @@ export async function verifyToolRoundTrip(route, apiKey, fetchImpl = fetch) {
         body: JSON.stringify(body),
       });
     } catch {
-      fail(signal.aborted ? "request timed out" : "request failed");
+      fail(signal.aborted ? `${phase} timed out` : "request failed");
     }
     if (!response?.ok) {
       try { await response?.body?.cancel(); } catch { /* error bodies are never read */ }
       fail(Number.isInteger(response?.status) ? `HTTP ${response.status}` : "HTTP error");
     }
-    try { return await response.json(); } catch { fail("invalid response"); }
+    try {
+      return await response.json();
+    } catch {
+      fail(signal.aborted ? `${phase} timed out reading response` : "invalid response");
+    }
   };
   const lookupId = `lookup_${randomBytes(16).toString("hex")}`;
   const system = { role: "system", content: `Synthetic tool protocol check. Call ${TOOL_NAME} exactly once with ${ARGUMENT_KEY} set exactly to the opaque ID in the user message. When the tool result returns, reply with exactly its content and nothing else.` };

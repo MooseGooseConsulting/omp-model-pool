@@ -7,7 +7,7 @@
 // other branches prove nothing. Read-only; executes no candidate code.
 // Usage: node scripts/release/proof.mjs --commit <sha> --repo <owner/repo>
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const REQUIRED_JOBS = [
@@ -61,7 +61,7 @@ export function proveCommit({ commit, repository, readPages = ghReadPages } = {}
   return { commit: sha, repository, runId: run.id, runAttempt: run.run_attempt, runEvent: run.event, jobs: [...REQUIRED_JOBS] };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const argv = process.argv.slice(2), value = (flag) => argv[argv.indexOf(flag) + 1];
     console.log(JSON.stringify(proveCommit({ commit: value("--commit"), repository: value("--repo") })));

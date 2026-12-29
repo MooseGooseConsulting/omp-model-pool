@@ -189,7 +189,9 @@ try {
   assert.equal(chat.stats().overrun, false, "chat fixture stayed within its ceiling");
   // OMP probes local services with GETs (e.g. /v1/models, /live, /version).
   // This fixture implements chat only. No generation may have been rejected.
-  const rejected = chat.rejections.filter(r => !r.reason.startsWith("unexpected request GET "));
+  const discovery = new Set(["/", "/live", "/version", "/v1/models", "/v1/cluster/auth", "/v1/system/info",
+    "/.well-known/serviceinfo"].map(url => `unexpected request GET ${url}`));
+  const rejected = chat.rejections.filter(r => !discovery.has(r.reason));
   assert.deepEqual(rejected, [], "no malformed, misrouted or rejected inference requests");
   assert.deepEqual(diffManifests(ownerBefore, hashOwnerConfig()), [], "owner OMP config untouched");
   console.log("PASS upgrade v2: per-package CLI upgrades, exact versions, no stale bytes, durable pool state: PASS");
