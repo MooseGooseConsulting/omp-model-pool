@@ -13,18 +13,22 @@
 //     to a loopback relay. Real provider credentials stay in this process and
 //     are forwarded only by the relay, only for admitted, allowlisted
 //     requests. Before any proxied inference, `omp models --json` must already
-//     list all three isolated selectors, so OMP cannot silently fall back to a
+//     list every supplied isolated selector, so OMP cannot silently fall back to a
 //     paid or unverified route.
-//   * rotation: two fresh main runs over the shared [B, A] cursor change
+//   * rotation: two fresh main runs over the shared persisted cursor change
 //     models (evidence = the model OMP recorded on the assistant turn, plus a
 //     matching wire request through the relay), and an exact resume of the
 //     second run does not re-rotate. Persisted cursors are asserted exactly.
 //
 // Anything unproven is reported as skipped with the reason, never as a pass.
+// OMP_LIVE_REQUIRE_INFERENCE=1 also fails the run unless all three live turns
+// pass, so a hosted smoke job cannot appear green after a provider skip.
 // Secrets, headers, env values, and raw request errors are never printed.
 // Credentials resolve inside this process only — KILO_API_KEY and
 // OPENROUTER_API_KEY from the invoking environment — and never reach the
-// sandbox child.
+// sandbox child. Opt in to public Kilo with OMP_LIVE_KILO_ANONYMOUS=1 when
+// no Kilo key is supplied. Catalog and inference requests then omit auth
+// and still enforce the same free-only gates.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -60,6 +64,7 @@ const SECRET_ENV_KEYS = ["KILO_API_KEY", "OPENROUTER_API_KEY"];
 
 const results = [];
 let failures = 0;
+let completedInferenceTurns = 0;
 
 function record(name, status, detail = "") {
   results.push({ name, status, detail });
@@ -124,15 +129,15 @@ function collectSandboxTranscripts(isolated, started) {
 }
 
 /**
- * Drive the verified trio end to end inside the already-prepared sandbox.
+ * Drive the verified pool routes end to end inside the already-prepared sandbox.
  *
- * The two fresh runs share the persisted [B, A] cursor and the relay's
+ * The two fresh runs share the persisted cursor and the relay's
  * per-route request log; the resume phase only runs when the second fresh run
  * genuinely succeeded. Skips require the relay to have observed a matching
  * admitted request; missing transcripts, unexpected models, unadmitted routes,
  * and wrong persisted cursors are failures.
  */
-async function runSmokeTrio({ isolated, gateway, smokePool }) {
+async function runSmokePool({ isolated, gateway, smokePool }) {
   let run2TranscriptFile;
   let cursor = 0;
 
@@ -158,12 +163,13 @@ async function runSmokeTrio({ isolated, gateway, smokePool }) {
       countsBefore.bySelector[publicExpected]?.statuses.length ?? 0,
     );
     const { fresh, withAssistants } = collectSandboxTranscripts(isolated, filesBefore);
+    const successfulResponse = newStatuses.some(status => status >= 200 && status < 300);
 
     // Provider skips need both halves: the selector's own wire request went
     // out (matching admitted request) and the failure is one of the spec'd
     // provider classes (timeout, 401/403/404/429, 5xx).
     const providerProblem = firstSkippableUpstreamProblem(newStatuses);
-    if (providerProblem !== "" && admitted >= 1) {
+    if (providerProblem !== "" && admitted >= 1 && !successfulResponse) {
       record(name, "skip", `${providerProblem}; the relay observed ${admitted} admitted request(s)`);
     } else if (res.timedOut) {
       record(
@@ -193,7 +199,12 @@ async function runSmokeTrio({ isolated, gateway, smokePool }) {
       );
     } else if (admitted === 0) {
       record(name, "fail", "unadmitted route: no wire request for the expected model");
+    } else if (!successfulResponse) {
+      record(name, "fail", "no successful HTTP response from the expected free route");
+    } else if (!withAssistants[0].completedAssistantModels.includes(expected)) {
+      record(name, "fail", "no completed assistant text in the transcript for the expected model");
     } else {
+      completedInferenceTurns += 1;
       const upstream = newStatuses.map((s) => (typeof s === "number" ? `HTTP ${s}` : String(s))).join(", ");
       if (i === 1) run2TranscriptFile = withAssistants[0].file;
       record(
@@ -262,19 +273,27 @@ async function runResumePhase({ isolated, gateway, smokePool, cursorValue, trans
       : transcript.assistantModels.length - before.assistantModels.length;
   const complete = res.code === 0 && addedUser === 1 && addedAssistant === 1;
   const last = complete ? transcript.assistantModels[transcript.assistantModels.length - 1] : undefined;
+  const addedCompletedAssistant =
+    (transcript?.completedAssistantModels.length ?? 0) - (before?.completedAssistantModels.length ?? 0);
   const providerProblem = firstSkippableUpstreamProblem(newStatuses);
-  if (last === expected && admitted >= 1) {
+  if (
+    last === expected && addedCompletedAssistant === 1 && admitted >= 1 &&
+    newStatuses.some(status => status >= 200 && status < 300)
+  ) {
+    completedInferenceTurns += 1;
     record(
       "exact resume does not re-rotate",
       "pass",
       `resumed turn added one assistant turn on the restored ${publicSelectorFromSmokeIdentity(expected)} ` +
         `(${addedUser} user / ${addedAssistant} assistant turn(s) added)`,
     );
+  } else if (providerProblem !== "" && admitted >= 1 && addedCompletedAssistant === 0) {
+    record("exact resume does not re-rotate", "skip", `${providerProblem}; wire request observed`);
   } else if (last === expected) {
     record(
       "exact resume does not re-rotate",
       "fail",
-      "the resumed transcript changed but no wire request reached the expected model",
+      "the resumed transcript changed without completed assistant text and a successful response from the expected free route",
     );
   } else if (complete) {
     record(
@@ -282,8 +301,6 @@ async function runResumePhase({ isolated, gateway, smokePool, cursorValue, trans
       "fail",
       `resume ran on ${last ?? "(nothing)"}; a rotation would have applied ${publicSelectorFromSmokeIdentity(smokePool[0])}`,
     );
-  } else if (providerProblem !== "" && admitted >= 1) {
-    record("exact resume does not re-rotate", "skip", `${providerProblem}; wire request observed`);
   } else if (res.timedOut) {
     record(
       "exact resume does not re-rotate",
@@ -320,7 +337,7 @@ async function main() {
 
   let isolated;
   let gateway;
-  let verifiedTrio = [];
+  let verifiedRoutes = [];
   try {
     // Isolation first, manifest before any probing: an interrupted or skipped
     // run still leaves a secret-free audit trail inside its own temp root.
@@ -339,7 +356,7 @@ async function main() {
       startedAt: new Date().toISOString(),
       host: { platform: process.platform, node: process.version },
       credentialEnvOverrides: keyPresence,
-      ompLiveRoutes: (process.env.OMP_LIVE_ROUTES ?? "").trim() || null,
+      explicitRoutesRequested: (process.env.OMP_LIVE_ROUTES ?? "").trim().length > 0,
     });
     if (manifestPath === undefined) {
       record("run manifest", "fail", "the run root vanished before the initial manifest could be written");
@@ -360,38 +377,37 @@ async function main() {
       record("free route discovery", selection.status, selection.reason);
       return;
     }
-    const trio = selection.routes;
-    verifiedTrio = trio;
-    const [pin, poolB, poolA] = [trio[0].selector, trio[1].selector, trio[2].selector];
-    const providerSummary = [...new Set(trio.map((route) => route.provider))].join(" + ");
+    const routes = selection.routes;
+    verifiedRoutes = routes;
+    const providerSummary = [...new Set(routes.map((route) => route.provider))].join(" + ");
     record(
       "free route discovery",
       "pass",
-      `pinned start ${pin}, pool rotates [${poolB}, ${poolA}] (providers: ${providerSummary})${selection.reason ? ` — ${selection.reason}` : ""}`,
+      `pool rotates [${routes.slice(-2).map((route) => route.selector).join(", ")}] (providers: ${providerSummary})${selection.reason ? ` — ${selection.reason}` : ""}`,
     );
 
     // Relay up before anything else is generated: models.yml needs the port.
-    // The keys were already proven resolvable by the route verification;
-    // resolving again re-reads the same invoking-environment variable.
+    // Reuse the selected providers' auth settings. Only an explicit Kilo
+    // anonymous sentinel can send a request without a provider key.
     const providerKeys = {};
     for (const provider of ["kilo", "openrouter"]) {
-      if (verifiedTrio.some((route) => route.provider === provider)) {
-        providerKeys[provider] = (await resolveProviderCredential(provider)) ?? "";
+      if (verifiedRoutes.some((route) => route.provider === provider)) {
+        providerKeys[provider] = await resolveProviderCredential(provider);
       }
     }
-    gateway = await createFreeGateway({ routes: trio, providerKeys, log: (line) => console.log(line) });
+    gateway = await createFreeGateway({ routes, providerKeys, log: (line) => console.log(line) });
     writeFileSync(
       path.join(isolated.agentDir, "models.yml"),
-      renderSmokeProvidersYaml({ routes: trio, bearer: gateway.bearer, port: gateway.port }),
+      renderSmokeProvidersYaml({ routes, bearer: gateway.bearer, port: gateway.port }),
       "utf8",
     );
 
     // Final pool wiring, set before the first spawn (the listing run below
     // runs with --no-extensions and cannot touch it).
-    const smokePin = toSmokeSelector(pin);
-    const smokePool = [toSmokeSelector(poolB), toSmokeSelector(poolA)];
-    const isolatedTrio = [smokePin, ...smokePool];
-    if (isolatedTrio.some((s) => s === null)) {
+    // Register every supplied route; only the last two rotate in the pool.
+    const isolatedSelectors = routes.map((route) => toSmokeSelector(route.selector));
+    const smokePool = isolatedSelectors.slice(-2);
+    if (isolatedSelectors.some((s) => s === null)) {
       record("isolated selector translation", "fail", "a verified route did not translate to a smoke- provider");
       return;
     }
@@ -400,7 +416,7 @@ async function main() {
       persistCounters: true,
     });
 
-    // Gate: the isolated registry must already list all three selectors before
+    // Gate: the isolated registry must already list every supplied selector before
     // either prompt runs, so no run can silently fall back to a paid route.
     const listed = await runOmp(
       ["models", "--json", "--no-extensions", "--config", isolated.overlayFile],
@@ -409,7 +425,7 @@ async function main() {
     const selectors = Array.isArray(parseJsonOutput(listed.stdout)?.models)
       ? parseJsonOutput(listed.stdout).models.map((m) => (typeof m?.selector === "string" ? m.selector : "")).filter((s) => s.length > 0)
       : [];
-    const missing = isolatedTrio.filter((selector) => !selectors.includes(selector));
+    const missing = isolatedSelectors.filter((selector) => !selectors.includes(selector));
     if (listed.code !== 0 || missing.length > 0) {
       record(
         "isolated model registry lists all smoke selectors",
@@ -420,13 +436,20 @@ async function main() {
       );
       return;
     }
-    record("isolated model registry lists all smoke selectors", "pass", isolatedTrio.join(", "));
+    record("isolated model registry lists all smoke selectors", "pass", isolatedSelectors.join(", "));
 
-    await runSmokeTrio({ isolated, gateway, smokePool });
+    await runSmokePool({ isolated, gateway, smokePool });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     record("live smoke", "fail", `crashed without a staged result: ${message.slice(0, 200)}`);
   } finally {
+    if (process.env.OMP_LIVE_REQUIRE_INFERENCE === "1" && completedInferenceTurns !== 3) {
+      record(
+        "required live inference",
+        "fail",
+        `completed ${completedInferenceTurns} of 3 required turns (both rotations and the resume); see the results above`,
+      );
+    }
     if (gateway !== undefined) {
       try {
         await gateway.close();
@@ -454,8 +477,8 @@ async function main() {
             finishedAt: new Date().toISOString(),
             credentialEnvOverrides: keyPresence,
             routes: {
-              public: verifiedTrio.map((route) => route.selector),
-              providers: [...new Set(verifiedTrio.map((route) => route.provider))],
+              public: verifiedRoutes.map((route) => route.selector),
+              providers: [...new Set(verifiedRoutes.map((route) => route.provider))],
             },
             relay: gateway === undefined ? undefined : gateway.snapshot(),
             results,

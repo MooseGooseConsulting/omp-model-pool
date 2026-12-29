@@ -173,6 +173,7 @@ export function readTranscript(file) {
     header: undefined,
     modelsApplied: [],
     assistantModels: [],
+    completedAssistantModels: [],
     userTurns: 0,
   };
   for (const line of raw.split(/\r?\n/)) {
@@ -197,9 +198,15 @@ export function readTranscript(file) {
       const message = entry.message;
       if (message.role === "user") result.userTurns += 1;
       if (message.role === "assistant" && typeof message.model === "string") {
-        result.assistantModels.push(
-          typeof message.provider === "string" ? `${message.provider}/${message.model}` : message.model,
-        );
+        const model = typeof message.provider === "string" ? `${message.provider}/${message.model}` : message.model;
+        result.assistantModels.push(model);
+        if (
+          message.stopReason === "stop" &&
+          Array.isArray(message.content) &&
+          message.content.some(block => block?.type === "text" && typeof block.text === "string" && block.text.trim().length > 0)
+        ) {
+          result.completedAssistantModels.push(model);
+        }
       }
     }
   }

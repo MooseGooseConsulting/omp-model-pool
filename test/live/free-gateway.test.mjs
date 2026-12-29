@@ -29,6 +29,8 @@ import {
   PROVIDER_NAMES,
   PROVIDERS,
   rankFreeRoutes,
+  resolveProviderCredential,
+  selectRoutes,
 } from "./free-routes.mjs";
 import {
   createFreeGateway,
@@ -40,6 +42,18 @@ import {
 } from "./free-gateway.mjs";
 
 const REAL_KILO_KEY = "test-kilo-real-key";
+const REAL_OPENROUTER_KEY = "test-openrouter-real-key";
+
+/** A verifiable free text-chat catalog row; pass pricing to make it paid/unknown. */
+function textCatalogEntry(id, pricing = { prompt: "0", completion: "0" }) {
+  return {
+    id,
+    pricing,
+    architecture: { output_modalities: ["text"] },
+    supported_parameters: ["max_tokens"],
+    context_length: 32_768,
+  };
+}
 
 function abortError() {
   const err = new Error("aborted");
@@ -200,7 +214,14 @@ test("concrete free ids: shape, :free marker, no alias or URL or pin", () => {
   assert.equal(isConcreteFreeCatalogId(42), false);
 });
 
-test("explicit OMP_LIVE_ROUTES must be three distinct verified selectors", () => {
+test("explicit OMP_LIVE_ROUTES accepts two or the historical three distinct selectors, in supplied order", () => {
+  const two = parseExplicitRoutes("openrouter/owner/beta-8b:free,kilo/owner/alpha-3b:free");
+  assert.equal(two.ok, true);
+  assert.deepEqual(two.routes.map((r) => r.selector), [
+    "openrouter/owner/beta-8b:free",
+    "kilo/owner/alpha-3b:free",
+  ]);
+
   const raw =
     "kilo/z-ai/glm-4.5-air:free,openrouter/meta-llama/llama-3.3-70b-instruct:free,kilo/deepseek/deepseek-r1:free";
   const parsed = parseExplicitRoutes(raw);
@@ -210,24 +231,28 @@ test("explicit OMP_LIVE_ROUTES must be three distinct verified selectors", () =>
     "openrouter/meta-llama/llama-3.3-70b-instruct:free",
     "kilo/deepseek/deepseek-r1:free",
   ]);
+  // The consumer takes the last two supplied routes as the pool.
+  assert.deepEqual(parsed.routes.slice(-2).map((r) => r.selector), [
+    "openrouter/meta-llama/llama-3.3-70b-instruct:free",
+    "kilo/deepseek/deepseek-r1:free",
+  ]);
 
-  // Not three entries.
-  assert.equal(parseExplicitRoutes("kilo/z-ai/glm-4.5-air:free,kilo/deepseek/deepseek-r1:free").ok, false);
-  // Duplicate.
+  // One or four entries are not accepted.
+  assert.equal(parseExplicitRoutes("kilo/z-ai/glm-4.5-air:free").ok, false);
   assert.equal(
-    parseExplicitRoutes("kilo/z-ai/glm-4.5-air:free,kilo/z-ai/glm-4.5-air:free,kilo/deepseek/deepseek-r1:free").ok,
+    parseExplicitRoutes("kilo/a/one:free,kilo/b/two:free,kilo/c/three:free,kilo/d/four:free").ok,
+    false,
+  );
+  // Duplicates are rejected in both the two- and three-entry shapes.
+  assert.equal(parseExplicitRoutes("kilo/z-ai/glm-4.5-air:free,kilo/z-ai/glm-4.5-air:free").ok, false);
+  assert.equal(
+    parseExplicitRoutes("kilo/z-ai/glm-4.5-air:free,kilo/deepseek/deepseek-r1:free,kilo/z-ai/glm-4.5-air:free").ok,
     false,
   );
   // Unknown provider.
-  assert.equal(
-    parseExplicitRoutes("gpt/z-ai/glm-4.5-air:free,kilo/deepseek/deepseek-r1:free,kilo/x/a:free").ok,
-    false,
-  );
+  assert.equal(parseExplicitRoutes("gpt/z-ai/glm-4.5-air:free,kilo/deepseek/deepseek-r1:free").ok, false);
   // Whitespace inside a selector.
-  assert.equal(
-    parseExplicitRoutes("kilo/ not-free,kilo/deepseek/deepseek-r1:free,kilo/x/a:free").ok,
-    false,
-  );
+  assert.equal(parseExplicitRoutes("kilo/ not-free,kilo/deepseek/deepseek-r1:free").ok, false);
 
   const single = parseRouteSelector("openrouter/meta-llama/llama-3.3-70b-instruct:free");
   assert.equal(single.ok, true);
@@ -235,6 +260,197 @@ test("explicit OMP_LIVE_ROUTES must be three distinct verified selectors", () =>
   assert.equal(parseRouteSelector("kilo-auto/free:free").ok, false);
   assert.equal(parseRouteSelector(" reflection/beam-free").ok, false);
   assert.equal(parseRouteSelector("mid-dash,comma:free").ok, false);
+});
+
+test("Kilo's public catalog is opt-in and supplies only verified free routes", async () => {
+  const freeRows = ["owner/one:free", "owner/two:free", "owner/three:free"].map(id => ({
+    id,
+    isFree: true,
+    pricing: { prompt: "0", completion: "0" },
+  }));
+  const paid = { ...freeRows[0], id: "owner/paid:free", pricing: { prompt: "1", completion: "1" } };
+  const toolsOnly = { ...freeRows[0], id: "owner/toolcall-1b:free", supported_parameters: ["tools"] };
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true, json: async () => ({ data: [paid, toolsOnly, ...freeRows] }) };
+  };
+  const publicKilo = { OMP_LIVE_KILO_ANONYMOUS: "1" };
+  assert.equal((await selectRoutes({}, { fetchImpl })).status, "skip");
+  assert.equal(calls.length, 0);
+  assert.equal(await resolveProviderCredential("openrouter", publicKilo), undefined);
+  assert.equal(await resolveProviderCredential("kilo", { ...publicKilo, KILO_API_KEY: REAL_KILO_KEY }), REAL_KILO_KEY);
+
+  const selected = await selectRoutes(publicKilo, { fetchImpl });
+  assert.equal(selected.status, "ok");
+  // Exactly the two best verified routes: all three rows tie on size,
+  // reasoning, and context, so lexical order puts "three" ahead of "two".
+  assert.deepEqual(selected.routes.map(route => route.selector), [
+    "kilo/owner/one:free",
+    "kilo/owner/three:free",
+  ]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://ai-gateway.kilo.ai/api/v1/models");
+  assert.equal(Object.hasOwn(calls[0].options.headers, "authorization"), false);
+
+  const explicit = await selectRoutes({
+    ...publicKilo,
+    OMP_LIVE_ROUTES: "kilo/owner/one:free,kilo/owner/two:free,kilo/owner/paid:free",
+  }, { fetchImpl });
+  assert.equal(explicit.status, "fail");
+  assert.match(explicit.reason, /nonzero/);
+
+  const unsupported = await selectRoutes({
+    ...publicKilo,
+    OMP_LIVE_ROUTES: "kilo/owner/one:free,kilo/owner/two:free,kilo/owner/toolcall-1b:free",
+  }, { fetchImpl });
+  assert.equal(unsupported.status, "fail");
+  assert.match(unsupported.reason, /bounded text chat/);
+
+  // A two-route explicit override is returned in supplied order, not ranked.
+  const explicitTwo = await selectRoutes({
+    ...publicKilo,
+    OMP_LIVE_ROUTES: "kilo/owner/two:free,kilo/owner/one:free",
+  }, { fetchImpl });
+  assert.equal(explicitTwo.status, "ok");
+  assert.deepEqual(explicitTwo.routes.map(route => route.selector), [
+    "kilo/owner/two:free",
+    "kilo/owner/one:free",
+  ]);
+});
+
+test("OpenRouter's authenticated account catalog yields exactly the two best verified free routes", async () => {
+  const alpha = textCatalogEntry("owner/alpha-3b:free");
+  const beta = textCatalogEntry("owner/beta-8b:free");
+  const gamma = textCatalogEntry("owner/gamma-70b:free");
+  const paid = textCatalogEntry("owner/paid-1b:free", { prompt: "0.0001", completion: "0" });
+  const env = { OPENROUTER_API_KEY: REAL_OPENROUTER_KEY };
+  const fetchRows = (rows, calls) => async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true, json: async () => ({ data: rows }) };
+  };
+
+  // Three eligible rows plus a paid one (which would rank first on size):
+  // ranking picks exactly alpha and beta, never a third/pin route. There is
+  // no row for a retired free model — selection comes from what the account
+  // catalog actually offers now, never from a hardcoded pin.
+  const calls = [];
+  const selected = await selectRoutes(env, { fetchImpl: fetchRows([gamma, paid, beta, alpha], calls) });
+  assert.equal(selected.status, "ok");
+  assert.deepEqual(selected.routes.map(route => route.selector), [
+    "openrouter/owner/alpha-3b:free",
+    "openrouter/owner/beta-8b:free",
+  ]);
+  assert.equal(PROVIDERS.openrouter.modelsUrl, "https://openrouter.ai/api/v1/models/user");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://openrouter.ai/api/v1/models/user");
+  assert.equal(calls[0].options.headers.authorization, `Bearer ${REAL_OPENROUTER_KEY}`);
+
+  // Exactly two eligible rows (the third row is paid) is enough: no retired
+  // third route needs replacing.
+  const twoEligible = await selectRoutes(env, { fetchImpl: fetchRows([paid, beta, alpha], []) });
+  assert.equal(twoEligible.status, "ok");
+  assert.deepEqual(twoEligible.routes.map(route => route.catalogId), [
+    "owner/alpha-3b:free",
+    "owner/beta-8b:free",
+  ]);
+});
+
+test("OpenRouter auto-selection skips unless two distinct eligible routes remain", async () => {
+  const alpha = textCatalogEntry("owner/alpha-3b:free");
+  const beta = textCatalogEntry("owner/beta-8b:free");
+  const paid = textCatalogEntry("owner/paid-1b:free", { prompt: "0.0001", completion: "0" });
+  const unknown = textCatalogEntry("owner/unknown-2b:free", { prompt: null, completion: "0" });
+  const env = { OPENROUTER_API_KEY: REAL_OPENROUTER_KEY };
+  const fetchRows = (rows) => async () => ({ ok: true, json: async () => ({ data: rows }) });
+
+  // One eligible route plus paid and price-unknown rows: no fallback, a skip.
+  const onlyOne = await selectRoutes(env, { fetchImpl: fetchRows([paid, unknown, alpha]) });
+  assert.equal(onlyOne.status, "skip");
+  assert.deepEqual(onlyOne.routes, []);
+  assert.match(onlyOne.reason, /only 1 verifiably free/);
+
+  // Duplicate catalog rows count once, so they cannot manufacture a pair.
+  const duplicated = await selectRoutes(env, { fetchImpl: fetchRows([alpha, { ...alpha }, paid]) });
+  assert.equal(duplicated.status, "skip");
+  assert.deepEqual(duplicated.routes, []);
+  assert.match(duplicated.reason, /only 1 verifiably free/);
+
+  // Without a key the authenticated account catalog is never requested.
+  const calls = [];
+  const tracking = async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true, json: async () => ({ data: [alpha, beta] }) };
+  };
+  assert.equal((await selectRoutes({}, { fetchImpl: tracking })).status, "skip");
+  assert.equal(calls.length, 0);
+});
+
+test("explicit OpenRouter routes are verified against /models/user, all of them, in supplied order", async () => {
+  const alpha = textCatalogEntry("owner/alpha-3b:free");
+  const beta = textCatalogEntry("owner/beta-8b:free");
+  const gamma = textCatalogEntry("owner/gamma-70b:free");
+  const paid = textCatalogEntry("owner/paid-1b:free", { prompt: "0.0001", completion: "0" });
+  const unknown = textCatalogEntry("owner/unknown-2b:free", { prompt: null, completion: "0" });
+  const calls = [];
+  const fetchImpl = async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true, json: async () => ({ data: [alpha, beta, gamma, paid, unknown] }) };
+  };
+  const env = { OPENROUTER_API_KEY: REAL_OPENROUTER_KEY };
+
+  const two = await selectRoutes({
+    ...env,
+    OMP_LIVE_ROUTES: "openrouter/owner/beta-8b:free,openrouter/owner/alpha-3b:free",
+  }, { fetchImpl });
+  assert.equal(two.status, "ok");
+  assert.deepEqual(two.routes.map(route => route.selector), [
+    "openrouter/owner/beta-8b:free",
+    "openrouter/owner/alpha-3b:free",
+  ]);
+  assert.equal(calls.at(-1).url, "https://openrouter.ai/api/v1/models/user");
+  assert.equal(calls.at(-1).options.headers.authorization, `Bearer ${REAL_OPENROUTER_KEY}`);
+
+  const three = await selectRoutes({
+    ...env,
+    OMP_LIVE_ROUTES: "openrouter/owner/gamma-70b:free,openrouter/owner/beta-8b:free,openrouter/owner/alpha-3b:free",
+  }, { fetchImpl });
+  assert.equal(three.status, "ok");
+  assert.deepEqual(three.routes.map(route => route.selector), [
+    "openrouter/owner/gamma-70b:free",
+    "openrouter/owner/beta-8b:free",
+    "openrouter/owner/alpha-3b:free",
+  ]);
+  assert.deepEqual(three.routes.slice(-2).map(route => route.selector), [
+    "openrouter/owner/beta-8b:free",
+    "openrouter/owner/alpha-3b:free",
+  ]);
+
+  // The historical leading entry is verified too, even though the consumer
+  // pool is only the last two routes.
+  const paidExtra = await selectRoutes({
+    ...env,
+    OMP_LIVE_ROUTES: "openrouter/owner/paid-1b:free,openrouter/owner/beta-8b:free,openrouter/owner/alpha-3b:free",
+  }, { fetchImpl });
+  assert.equal(paidExtra.status, "fail");
+  assert.match(paidExtra.reason, /owner\/paid-1b:free/);
+  assert.match(paidExtra.reason, /nonzero/);
+
+  const unknownExplicit = await selectRoutes({
+    ...env,
+    OMP_LIVE_ROUTES: "openrouter/owner/alpha-3b:free,openrouter/owner/unknown-2b:free",
+  }, { fetchImpl });
+  assert.equal(unknownExplicit.status, "fail");
+  assert.match(unknownExplicit.reason, /owner\/unknown-2b:free/);
+  assert.match(unknownExplicit.reason, /not a comparable number/);
+
+  // A retired model absent from the account catalog cannot be verified.
+  const retired = await selectRoutes({
+    ...env,
+    OMP_LIVE_ROUTES: "openrouter/owner/alpha-3b:free,openrouter/owner/retired-1b:free",
+  }, { fetchImpl });
+  assert.equal(retired.status, "skip");
+  assert.match(retired.reason, /absent from the live openrouter catalog/);
 });
 
 test("ranking keeps the pre-existing order across providers", () => {
@@ -267,6 +483,127 @@ test("ranking keeps the pre-existing order across providers", () => {
   // "Same bases by construct": the relay forwards to the URLs the catalogs came from.
   assert.equal(PROVIDER_CHAT_URLS.kilo, PROVIDERS.kilo.chatUrl);
   assert.equal(PROVIDER_CHAT_URLS.openrouter, PROVIDERS.openrouter.chatUrl);
+});
+
+test("require-OpenRouter mode probes verified routes, Kilo only as a distinct backup", async () => {
+  const env = {
+    OMP_LIVE_REQUIRE_OPENROUTER: "1",
+    OPENROUTER_API_KEY: REAL_OPENROUTER_KEY,
+    OMP_LIVE_KILO_ANONYMOUS: "1",
+  };
+  const kilo = (id) => ({ ...textCatalogEntry(id), isFree: true });
+  const paid = textCatalogEntry("owner/paid-1b:free", { prompt: "0.0001", completion: "0" });
+  // Catalogs are served per provider; chat probes answer 200 only for ids in
+  // `available` (429 otherwise), like a rate-limited free route would.
+  const run = async ({ openRouterRows, kiloRows, available, replies = {} }) => {
+    const calls = [];
+    const fetchImpl = async (url, options) => {
+      const href = String(url);
+      if (href === PROVIDERS.openrouter.modelsUrl || href === PROVIDERS.kilo.modelsUrl) {
+        const rows = href === PROVIDERS.openrouter.modelsUrl ? openRouterRows : kiloRows;
+        return { ok: true, json: async () => ({ data: rows }) };
+      }
+      const model = JSON.parse(options.body).model;
+      calls.push({ url: href, options, model });
+      if (replies[model]) return replies[model];
+      if (!available.has(model)) return new Response(null, { status: 429 });
+      return Response.json({ choices: [{ finish_reason: "stop", message: { content: "OK" } }] });
+    };
+    return { calls, selected: await selectRoutes(env, { fetchImpl }) };
+  };
+  const ids = (routes) => routes.map((route) => route.catalogId).sort();
+  const providers = (routes) => routes.map((route) => route.provider);
+
+  // Two available OpenRouter routes win outright; the paid row would rank
+  // first on size but is never probed, because the catalog verdict excludes it.
+  const alpha = "owner/alpha-3b:free";
+  const beta = "owner/beta-8b:free";
+  const backup = "owner/backup-4b:free";
+  const twoOpenRouter = await run({
+    openRouterRows: [paid, textCatalogEntry(beta), textCatalogEntry(alpha)],
+    kiloRows: [kilo(backup)],
+    available: new Set([alpha, beta, backup]),
+  });
+  assert.equal(twoOpenRouter.selected.status, "ok");
+  assert.deepEqual(providers(twoOpenRouter.selected.routes), ["openrouter", "openrouter"]);
+  assert.deepEqual(ids(twoOpenRouter.selected.routes), [alpha, beta].sort());
+  assert.equal(twoOpenRouter.calls.some((call) => call.model === paid.id), false);
+
+  const broken = ["owner/error-1b:free", "owner/empty-1b:free", "owner/stream-1b:free"];
+  const recovered = await run({
+    openRouterRows: [...broken, alpha, beta].map(id => textCatalogEntry(id)),
+    kiloRows: [],
+    available: new Set([alpha, beta]),
+    replies: {
+      [broken[0]]: Response.json({ error: { message: "unavailable" } }),
+      [broken[1]]: Response.json({ choices: [{ finish_reason: "stop", message: { content: " " } }] }),
+      [broken[2]]: new Response('data: {"error":{"message":"unavailable"}}\n\n'),
+    },
+  });
+  assert.deepEqual(ids(recovered.selected.routes), [alpha, beta].sort());
+
+  for (const prefix of ["", `openrouter/${beta},`]) {
+    const result = await selectRoutes({
+      ...env, OMP_LIVE_ROUTES: `${prefix}openrouter/${alpha},kilo/${backup}`,
+    }, { fetchImpl: async () => assert.fail("invalid resume route must not contact a provider") });
+    assert.equal(result.status, "fail");
+    assert.match(result.reason, /resumed route/);
+  }
+
+  // One limited + one available OpenRouter route: the anonymous Kilo backup
+  // supplies the first slot, without the OpenRouter key being forwarded.
+  const limited = "owner/limited-2b:free";
+  const availableModel = "owner/available-3b:free";
+  const withBackup = await run({
+    openRouterRows: [paid, textCatalogEntry(limited), textCatalogEntry(availableModel)],
+    kiloRows: [kilo(backup)],
+    available: new Set([availableModel, backup]),
+  });
+  assert.equal(withBackup.selected.status, "ok");
+  assert.deepEqual(providers(withBackup.selected.routes), ["kilo", "openrouter"]);
+  assert.deepEqual(ids(withBackup.selected.routes), [availableModel, backup].sort());
+  assert.equal(withBackup.calls.some((call) => call.model === limited), true, "the limited route was probed");
+  const openRouterProbe = withBackup.calls.find((call) => call.url === PROVIDERS.openrouter.chatUrl);
+  assert.equal(openRouterProbe.options.method, "POST");
+  assert.equal(openRouterProbe.options.headers.authorization, `Bearer ${REAL_OPENROUTER_KEY}`);
+  const kiloProbe = withBackup.calls.find((call) => call.url === PROVIDERS.kilo.chatUrl);
+  assert.ok(kiloProbe, "the Kilo backup was probed");
+  assert.equal(Object.hasOwn(kiloProbe.options.headers, "authorization"), false);
+
+  // The same catalog id on both providers counts once: Kilo must supply a
+  // different model, not a second copy of the selected OpenRouter route.
+  const shared = "owner/shared-1b:free";
+  const distinctBackup = "owner/distinct-9b:free";
+  const duplicated = await run({
+    openRouterRows: [textCatalogEntry(shared), textCatalogEntry("owner/other-2b:free")],
+    kiloRows: [kilo(shared), kilo(distinctBackup)],
+    available: new Set([shared, distinctBackup]),
+  });
+  assert.equal(duplicated.selected.status, "ok");
+  assert.deepEqual(providers(duplicated.selected.routes), ["kilo", "openrouter"]);
+  assert.deepEqual(ids(duplicated.selected.routes), [distinctBackup, shared].sort());
+
+  // Every OpenRouter candidate rate-limited: a public Kilo route alone can
+  // never satisfy the pair, so selection is not ok.
+  const allLimited = await run({
+    openRouterRows: [textCatalogEntry(limited), textCatalogEntry("owner/limited-2-5b:free")],
+    kiloRows: [kilo(backup)],
+    available: new Set([backup]),
+  });
+  assert.notEqual(allLimited.selected.status, "ok");
+  assert.deepEqual(allLimited.selected.routes, []);
+  assert.equal(allLimited.calls.some((call) => call.model === limited), true, "the limited route was probed");
+
+  // No eligible OpenRouter row at all (paid only): still not ok, and the
+  // paid row is never probed.
+  const noEligible = await run({
+    openRouterRows: [paid],
+    kiloRows: [kilo(backup), kilo("owner/backup-2-5b:free")],
+    available: new Set([backup, "owner/backup-2-5b:free"]),
+  });
+  assert.notEqual(noEligible.selected.status, "ok");
+  assert.deepEqual(noEligible.selected.routes, []);
+  assert.equal(noEligible.calls.some((call) => call.model === paid.id), false);
 });
 
 // ---------------------------------------------------------------------------
@@ -411,6 +748,34 @@ test("admitted requests forward exactly four fields to the fixed provider base",
 
       // SSE bytes and content type reached the client untouched.
       assert.equal(response.text, "data: hello\n\ndata: [DONE]\n\n");
+    },
+  );
+});
+
+test("anonymous relay access omits Authorization only for Kilo and denies paid models", async () => {
+  const calls = [];
+  await withGateway(
+    {
+      routes: SMOKE_SELECTORS,
+      providerKeys: { kilo: "", openrouter: "" },
+      fetchImpl: sseUpstream(calls),
+    },
+    async gateway => {
+      const send = (provider, body) => postJson({
+        port: gateway.port,
+        urlPath: `/${provider}/v1/chat/completions`,
+        bearer: gateway.bearer,
+        body,
+      });
+      assert.equal((await send("openrouter", CHAT_BODY)).status, 500);
+      assert.equal((await send("kilo", { ...CHAT_BODY, model: "owner/paid-model" })).status, 403);
+      assert.equal(calls.length, 0);
+
+      assert.equal((await send("kilo", { ...CHAT_BODY, fallbacks: ["owner/paid-model"] })).status, 200);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].input, "https://ai-gateway.kilo.ai/api/v1/chat/completions");
+      assert.equal(Object.hasOwn(calls[0].init.headers, "authorization"), false);
+      assert.equal(Object.hasOwn(JSON.parse(calls[0].init.body), "fallbacks"), false);
     },
   );
 });
@@ -591,7 +956,7 @@ test("translation helpers and generated yaml stay within the smoke namespace", (
   assert.match(yaml, /# public selector: kilo\/z-ai\/glm-4\.5-air:free/);
   assert.doesNotMatch(yaml, /^ {0,2}[a-z-]*:\s*kilo\//m);
   assert.doesNotMatch(yaml, /reasoning: true/);
-  // Exactly two provider blocks (one per provider present in the trio).
+  // Exactly two provider blocks (one per provider present in the supplied routes).
   assert.equal((yaml.match(/^  smoke-[a-z]+:$/gm) ?? []).length, 2);
 });
 

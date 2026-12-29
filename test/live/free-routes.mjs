@@ -5,6 +5,8 @@
 //     (KILO_API_KEY, OPENROUTER_API_KEY); they are never
 //     printed, never placed in the sandbox child environment, and never
 //     written to disk;
+//   * OMP_LIVE_KILO_ANONYMOUS=1 permits public Kilo access when no Kilo key
+//     was supplied. Anonymous requests pass the same free-route checks;
 //   * a route is serviced only when the provider's live catalog proves it
 //     free: an explicit `:free` marker, a zero prompt/completion price (the
 //     live APIs send prices as strings, so a numeric string equal to zero is
@@ -12,7 +14,7 @@
 //     prefix, URL, whitespace, or upstream pin);
 //   * nothing here ever picks a paid or "price unknown" fallback: an
 //     unverifiable route is a skip, a proven-unfree or malformed explicit
-//     route is a failure, and automatic selection below three candidates is
+//     route is a failure, and automatic selection below two candidates is
 //     a skip.
 /** 15 seconds: provider catalogs are cheap GETs; anything slower is unavailable. */
 export const CATALOG_TIMEOUT_MS = 15_000;
@@ -27,8 +29,8 @@ export const PROVIDERS = {
   kilo: {
     name: "kilo",
     envKey: "KILO_API_KEY",
-    modelsUrl: "https://api.kilo.ai/api/gateway/models",
-    chatUrl: "https://api.kilo.ai/api/gateway/chat/completions",
+    modelsUrl: "https://ai-gateway.kilo.ai/api/v1/models",
+    chatUrl: "https://ai-gateway.kilo.ai/api/v1/chat/completions",
     // Kilo marks its free tier in the row itself; the `:free` id suffix in its
     // catalog is a convention of the upstream ids it proxies.
     requireIsFreeFlag: true,
@@ -36,7 +38,9 @@ export const PROVIDERS = {
   openrouter: {
     name: "openrouter",
     envKey: "OPENROUTER_API_KEY",
-    modelsUrl: "https://openrouter.ai/api/v1/models",
+    // The account-filtered catalog: a restricted inference key sees only
+    // the free routes it may actually call. Fetched with the bearer below.
+    modelsUrl: "https://openrouter.ai/api/v1/models/user",
     chatUrl: "https://openrouter.ai/api/v1/chat/completions",
     requireIsFreeFlag: false,
   },
@@ -61,14 +65,13 @@ export function envProviderKey(env, kind) {
 /**
  * Resolve the suite's credential for `kind` ("kilo" | "openrouter").
  *
- * The invoking environment's explicit var (`KILO_API_KEY` …) is the only
- * source. A missing or empty var yields `undefined`, which every consumer
- * reports as "no credential for <kind>" — a skip, never an error and never a
- * print.
+ * A named key takes precedence. The empty-string sentinel authorizes public
+ * Kilo access only when opted in. Undefined means the provider must be skipped.
  */
 export async function resolveProviderCredential(kind, env = process.env) {
   const key = envProviderKey(env, kind);
-  return key.length > 0 ? key : undefined;
+  if (key.length > 0) return key;
+  return kind === "kilo" && env.OMP_LIVE_KILO_ANONYMOUS === "1" ? "" : undefined;
 }
 
 /** Extra money-bearing pricing fields: when present, they must be zero too. */
@@ -179,8 +182,7 @@ export function catalogEntryVerdict(entry, provider) {
 }
 
 /**
- * Parse one `OMP_LIVE_ROUTES` value — exactly three distinct selectors, in the
- * order pinned start, pool entry B, pool entry A. Invalid content fails; it
+ * Parse one `<provider>/<catalog-id>` selector. Invalid content fails; it
  * must never silently fall through to automatic selection.
  */
 export function parseRouteSelector(selector) {
@@ -205,12 +207,18 @@ export function parseRouteSelector(selector) {
   return { ok: true, route: { selector, provider, catalogId, entry: undefined } };
 }
 
+/**
+ * Parse `OMP_LIVE_ROUTES`: two distinct selectors (pool entry B, pool entry
+ * A), or the historical three (leading start, pool entry B, pool entry A).
+ * The consumer takes the last two as the pool. Selectors keep supplied
+ * order; duplicates are invalid.
+ */
 export function parseExplicitRoutes(raw) {
   const parts = raw.split(",").map((part) => part.trim()).filter((part) => part.length > 0);
-  if (parts.length !== 3) {
+  if (parts.length !== 2 && parts.length !== 3) {
     return {
       ok: false,
-      reason: `OMP_LIVE_ROUTES must list exactly three selectors — pinned start, pool entry B, pool entry A — comma-separated (got ${parts.length})`,
+      reason: `OMP_LIVE_ROUTES must list two selectors — pool entry B, pool entry A — or the historical three with a leading start, comma-separated (got ${parts.length})`,
     };
   }
   const routes = [];
@@ -298,36 +306,120 @@ export function rankFreeRoutes(routes) {
   });
 }
 
+/** The smoke protocol sends text and always caps the reply with max_tokens. */
+function supportsSmokeChat(entry) {
+  const outputs = entry.architecture?.output_modalities;
+  const parameters = entry.supported_parameters;
+  return (!Array.isArray(outputs) || outputs.includes("text"))
+    && (!Array.isArray(parameters) || parameters.includes("max_tokens"));
+}
+
+// Free models can be listed long after shared capacity is exhausted. Probe only
+// verified routes with a fixed synthetic request, never the user's prompt. This
+// checks availability only: the OMP turns still need their own HTTP and transcript proof.
+async function findAvailablePair(candidates, env, fetchImpl = fetch) {
+  const selected = [];
+  const notes = [];
+  const ranked = rankFreeRoutes(candidates);
+  for (const provider of ["openrouter", "kilo"]) {
+    const key = await resolveProviderCredential(provider, env);
+    if (key === undefined) continue;
+    let attempts = 0;
+    for (const route of ranked) {
+      if (route.provider !== provider || selected.some(r => r.catalogId === route.catalogId)) continue;
+      if (++attempts > 6) break;
+      const headers = { "content-type": "application/json" };
+      if (key) headers.authorization = `Bearer ${key}`;
+      try {
+        const response = await fetchImpl(PROVIDERS[provider].chatUrl, {
+          method: "POST",
+          headers,
+          redirect: "error",
+          signal: AbortSignal.timeout(15_000),
+          body: JSON.stringify({
+            model: route.catalogId,
+            messages: [{ role: "user", content: "Reply with exactly: OK" }],
+            max_tokens: 512,
+            stream: false,
+          }),
+        });
+        if (!response.ok) {
+          await response.body?.cancel();
+          notes.push(`${route.selector}: HTTP ${response.status}`);
+          if ([401, 402, 403].includes(response.status)) break;
+          continue;
+        }
+        // A 200 alone can still represent an upstream error. Use a complete
+        // non-streaming response for discovery; OMP tests the stream itself.
+        const payload = await response.json();
+        const choice = payload?.choices?.[0];
+        const text = choice?.message?.content;
+        if (payload?.error || choice?.finish_reason !== "stop" || typeof text !== "string" || !text.trim()) {
+          notes.push(`${route.selector}: no completed text`);
+          continue;
+        }
+      } catch (err) {
+        notes.push(`${route.selector}: ${networkHint(err)}`);
+        continue;
+      }
+      selected.push(route);
+      if (selected.length === 2) {
+        // Resume on the required provider even if a public route fills slot one.
+        return { status: "ok", routes: selected.reverse(), reason: notes.join("; ") };
+      }
+    }
+    if (!selected.length) break;
+  }
+  return {
+    status: "fail",
+    routes: [],
+    reason: `need two available free models including OpenRouter; ${notes.join("; ")}`,
+  };
+}
+
 /**
- * Pick the smoke trio: `[pin, pool entry B, pool entry A]` (public selectors).
+ * Pick the smoke routes (public selectors).
  *
- * With `OMP_LIVE_ROUTES` set it must be exactly three verified selectors;
- * malformed input fails, and a well-formed selection the provider could not
- * verify (no credential, unreachable catalog, id absent from a fetched
- * catalog) skips rather than picking another route. Without the override, both
- * cataloged providers are ranked together and the top three are taken;
- * anything less is a skip with concrete reasons.
+ * With `OMP_LIVE_ROUTES` set it must be two verified selectors, or the
+ * historical three; every supplied selector is verified and returned in
+ * supplied order (the consumer takes the last two as the pool). Malformed
+ * input fails, and a well-formed selection the provider could not verify
+ * (no credential, unreachable catalog, id absent from a fetched catalog)
+ * skips rather than picking another route. Without the override, both
+ * cataloged providers' verified, distinct free text-chat candidates are
+ * ranked together and exactly the two best are selected. Anything less
+ * than two candidates is a skip with reasons.
  */
 export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs } = {}) {
   const rawOverride = typeof userEnv.OMP_LIVE_ROUTES === "string" ? userEnv.OMP_LIVE_ROUTES : "";
+  const requireOpenRouter = userEnv.OMP_LIVE_REQUIRE_OPENROUTER === "1";
+  if (requireOpenRouter && !envProviderKey(userEnv, "openrouter")) {
+    return { status: "fail", routes: [], reason: "OpenRouter credential required" };
+  }
   if (rawOverride.trim().length > 0) {
     const parsed = parseExplicitRoutes(rawOverride);
     if (!parsed.ok) return { status: "fail", routes: [], reason: parsed.reason };
+    if (requireOpenRouter && parsed.routes.at(-1).provider !== "openrouter") {
+      return { status: "fail", routes: [], reason: "the resumed route must use OpenRouter" };
+    }
 
     const providersNeeded = [...new Set(parsed.routes.map((route) => route.provider))];
+    const providerKeys = new Map();
     for (const provider of providersNeeded) {
-      if (((await resolveProviderCredential(provider, userEnv)) ?? "").length === 0) {
+      const key = await resolveProviderCredential(provider, userEnv);
+      if (key === undefined) {
         return {
           status: "skip",
           routes: [],
           reason: `cannot verify ${provider} route(s): no credential for ${provider}`,
         };
       }
+      providerKeys.set(provider, key);
     }
     const catalogs = new Map();
     for (const provider of providersNeeded) {
       const got = await fetchProviderCatalog(provider, {
-        apiKey: (await resolveProviderCredential(provider, userEnv)) ?? "",
+        apiKey: providerKeys.get(provider),
         fetchImpl,
         timeoutMs,
       });
@@ -351,6 +443,9 @@ export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs
       }
       const verdict = catalogEntryVerdict(entry, route.provider);
       if (!verdict.free) return { status: "fail", routes: [], reason: `${route.selector}: ${verdict.reason}` };
+      if (!supportsSmokeChat(entry)) {
+        return { status: "fail", routes: [], reason: `${route.selector}: does not advertise bounded text chat` };
+      }
     }
     return { status: "ok", routes: parsed.routes, reason: "OMP_LIVE_ROUTES override verified against the provider catalogs" };
   }
@@ -358,8 +453,8 @@ export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs
   const notes = [];
   const catalogs = new Map();
   for (const provider of PROVIDER_NAMES) {
-    const apiKey = (await resolveProviderCredential(provider, userEnv)) ?? "";
-    if (apiKey.length === 0) {
+    const apiKey = await resolveProviderCredential(provider, userEnv);
+    if (apiKey === undefined) {
       notes.push(`${provider} skipped: no credential for ${provider}`);
       continue;
     }
@@ -380,7 +475,7 @@ export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs
     for (const entry of rows) {
       if (!isRecord(entry)) continue;
       const verdict = catalogEntryVerdict(entry, provider);
-      if (!verdict.free) continue;
+      if (!verdict.free || !supportsSmokeChat(entry)) continue;
       const route = { selector: `${provider}/${entry.id}`, provider, catalogId: entry.id, entry };
       if (!seen.has(route.selector)) {
         seen.add(route.selector);
@@ -388,11 +483,12 @@ export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs
       }
     }
   }
-  if (candidates.length < 3) {
-    const detail = [...notes, `only ${candidates.length} verifiably free route(s) across the credentialed catalogs`];
+  if (candidates.length < 2) {
+    const detail = [...notes, `only ${candidates.length} verifiably free text-chat route(s) across the available catalogs`];
     return { status: "skip", routes: [], reason: detail.filter(Boolean).join("; ") };
   }
-  return { status: "ok", routes: rankFreeRoutes(candidates).slice(0, 3), reason: "" };
+  if (requireOpenRouter) return findAvailablePair(candidates, userEnv, fetchImpl);
+  return { status: "ok", routes: rankFreeRoutes(candidates).slice(0, 2), reason: "" };
 }
 
 /**

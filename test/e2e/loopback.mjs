@@ -85,7 +85,7 @@ function normalizeEffort(value) {
  * for an injected failure, whose `status` is the status the fixture actually
  * sent — so a case can count forced failures without parsing rejections.
  */
-export async function startLoopbackFixture({ provider = FIXTURE_PROVIDER, maxCapturedRequests = 300 } = {}) {
+export async function startLoopbackFixture({ provider = FIXTURE_PROVIDER, maxCapturedRequests = 300, scriptedReply } = {}) {
   const state = {
     captures: [],
     rejections: [],
@@ -100,7 +100,7 @@ export async function startLoopbackFixture({ provider = FIXTURE_PROVIDER, maxCap
   };
 
   const server = createServer((req, res) => {
-    void serveRequest(req, res, state, { provider, maxCapturedRequests });
+    void serveRequest(req, res, state, { provider, maxCapturedRequests, scriptedReply });
   });
   // A CONNECT attempt means some client resolved a host through us as an HTTP
   // proxy. Destroy the socket; no tunnel, no response, no outbound dial.
@@ -165,7 +165,7 @@ export async function startLoopbackFixture({ provider = FIXTURE_PROVIDER, maxCap
   };
 }
 
-async function serveRequest(req, res, state, { provider, maxCapturedRequests }) {
+async function serveRequest(req, res, state, { provider, maxCapturedRequests, scriptedReply }) {
   try {
     // Absolute-form request line = HTTP proxy traffic that ignored NO_PROXY.
     // Refuse without a response: nothing here may open an outbound connection.
@@ -214,7 +214,7 @@ async function serveRequest(req, res, state, { provider, maxCapturedRequests }) 
       return;
     }
 
-    serveChatCompletion(res, state, body, { provider, req });
+    serveChatCompletion(res, state, body, { provider, req, scriptedReply });
   } catch {
     // Never leak raw request errors to the suite log; the recorded rejection
     // reason (static text, no bodies) is the audit trail.
@@ -234,7 +234,7 @@ function rejectRequest(res, state, reason, status) {
   }
 }
 
-function serveChatCompletion(res, state, body, { provider, req }) {
+function serveChatCompletion(res, state, body, { provider, req, scriptedReply }) {
   const model = toFixtureModel(body.model, provider);
   if (model === undefined) {
     rejectRequest(res, state, `fixture received a request for an unknown model (${typeof body.model === "string" ? body.model : "non-string"})`, 400);
@@ -274,7 +274,10 @@ function serveChatCompletion(res, state, body, { provider, req }) {
   }
   if (armed !== undefined) state.failModels.delete(model);
 
-  const chunks = buildChunks(state, model, tools, hasToolMessage);
+  const reply = scriptedReply?.(body, { model, tools });
+  const chunks = reply === undefined
+    ? buildChunks(state, model, tools, hasToolMessage)
+    : buildScriptedChunks(reply, state.responseCounter + 1);
   state.responseCounter += 1;
   const id = `chatcmpl-e2e-${state.responseCounter}`;
   const lines = chunks.map(
@@ -283,6 +286,24 @@ function serveChatCompletion(res, state, body, { provider, req }) {
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
   res.write(lines.join(""));
   res.end("data: [DONE]\n\n");
+}
+
+function buildScriptedChunks(reply, sequence) {
+  const delta = reply.tool === undefined
+    ? { role: "assistant", content: reply.text }
+    : {
+        role: "assistant",
+        tool_calls: [{
+          index: 0,
+          id: `call_e2e_script_${sequence}`,
+          type: "function",
+          function: { name: reply.tool.name, arguments: JSON.stringify(reply.tool.args) },
+        }],
+      };
+  return [
+    { choices: [{ index: 0, delta, finish_reason: null }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: reply.tool === undefined ? "stop" : "tool_calls" }] },
+  ];
 }
 
 function redactAuthorization(header) {

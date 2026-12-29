@@ -8,9 +8,11 @@
 // the live run cannot regress back to that reading.
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { acceptedEvidence, cursorExpectation } from "./free-routes.mjs";
 import { readTranscript } from "./omp-runner.mjs";
@@ -39,6 +41,43 @@ function writeTranscript(name, entries) {
 }
 
 const header = { type: "session", id: "s", timestamp: new Date().toISOString() };
+
+it("counts completed assistant text separately from unsuccessful attempts", () => {
+  const message = { role: "assistant", model: EXPECTED };
+  const text = [{ type: "text", text: "OK" }];
+  const file = writeTranscript("completion.jsonl", [
+    header,
+    { type: "message", message: { ...message, stopReason: "error", content: text } },
+    { type: "message", message: { ...message, stopReason: "aborted", content: text } },
+    { type: "message", message: { ...message, stopReason: "stop", content: [] } },
+    { type: "message", message: { ...message, stopReason: "stop", content: text } },
+  ]);
+  const parsed = readTranscript(file);
+  assert.deepEqual(parsed.assistantModels, Array(4).fill(EXPECTED));
+  assert.deepEqual(parsed.completedAssistantModels, [EXPECTED]);
+});
+
+it("strict live smoke fails when missing credentials prevent inference", () => {
+  const script = fileURLToPath(new URL("./run-live.mjs", import.meta.url));
+  const env = {
+    HOME: dir,
+    USERPROFILE: dir,
+    TMPDIR: dir,
+    TEMP: dir,
+    TMP: dir,
+    SystemRoot: process.env.SystemRoot,
+  };
+  const optional = spawnSync(process.execPath, [script], { env, encoding: "utf8", timeout: 10000 });
+  const required = spawnSync(process.execPath, [script], {
+    env: { ...env, OMP_LIVE_REQUIRE_INFERENCE: "1" },
+    encoding: "utf8",
+    timeout: 10000,
+  });
+  assert.equal(optional.status, 0, optional.stderr);
+  assert.match(optional.stdout, /\[SKIP\] free route discovery .* no credential/);
+  assert.equal(required.status, 1, required.stderr);
+  assert.match(required.stdout, /\[FAIL\] required live inference .* completed 0 of 3 required turns/);
+});
 
 describe("live cursor oracle", () => {
   it("treats a model change without any assistant turn as an accepted pick", () => {
