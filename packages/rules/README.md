@@ -13,6 +13,11 @@ Each change ships through the normal release, like the other plugins.
 
 ## Install
 
+On a machine enrolled in `agentic-configuration`, wait to install
+`rules@omp-model-pool` until the fleet manifest adds the plugin and the managed
+rule files are migrated. Keep using the fleet-managed rules in the meantime.
+The instructions below are for standalone installations.
+
 See the [repository README](../../README.md#install):
 
 ```bash
@@ -27,10 +32,6 @@ replaces out of OMP's discovery paths. Look for the reply-formatting block in
 `computer-first.md` in `~/.omp/agent/rules/`. Preserve any unrelated content
 in `RULES.md` and any local additions you want to keep. Fresh installs can skip
 this step.
-
-On a machine enrolled in `agentic-configuration`, migrate through the fleet
-manifest and managed rule files so the next `agentcfg pull` does not restore
-the loose copies. Keep using the fleet-managed rules until that migration ships.
 
 ## Verify a checkout
 
