@@ -3833,8 +3833,8 @@ function canShowScreen(ctx: ExtensionContextLike): boolean {
 }
 
 /**
- * Open the full-screen editor. Returns false when this OMP cannot load it, so
- * the caller can fall back to the dialogs.
+ * Open the full-screen editor. Returns false when it cannot load or stops on an
+ * error, so the caller can fall back to the dialogs.
  */
 async function runPoolScreen(pi: ExtensionApiLike, ctx: ExtensionContextLike, startPool: string): Promise<boolean> {
   let view: typeof import("./pool-editor-view.js");
@@ -3855,7 +3855,8 @@ async function runPoolScreen(pi: ExtensionApiLike, ctx: ExtensionContextLike, st
       ...(startPool.length === 0 ? {} : { startPool }),
     });
   } catch (err) {
-    emit(pi, ctx, `the pool screen stopped: ${err instanceof Error ? err.message : String(err)}`, "error");
+    emit(pi, ctx, `the pool screen stopped; using dialogs: ${err instanceof Error ? err.message : String(err)}`, "error");
+    return false;
   }
   return true;
 }
