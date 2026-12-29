@@ -64,9 +64,12 @@ jobs:
           fi
 
   live:
-    name: Live provider smoke
-    # Only an explicit dispatch or the daily run may use the protected environment.
-    if: (github.event_name == 'workflow_dispatch' && inputs.live_provider) || (github.event_name == 'schedule' && github.repository == 'MooseGooseConsulting/omp-model-pool')
+    name: Live provider acceptance
+    # Never expose an inference credential to a pull request.
+    if: &acceptance >-
+      github.repository == 'MooseGooseConsulting/omp-model-pool' &&
+      (github.event_name == 'push' || github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && inputs.live_provider))
     environment: openrouter-live
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -113,6 +116,29 @@ jobs:
           OMP_LIVE_REQUIRE_OPENROUTER: "1"
           OMP_LIVE_KILO_ANONYMOUS: "1"
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+
+  telemetry:
+    name: Langfuse acceptance
+    if: *acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci && npm run build
+      - id: omp
+        uses: ./.github/actions/install-omp
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Read back OMP spans and scores in a disposable Langfuse project
+        env:
+          OMP_BIN: ${{ steps.omp.outputs.path }}
+        run: bash test/live/langfuse-stack.sh
 
   # scripts/hooks/pre-push runs typecheck and unit tests before a push. CI repeats the unit
   # tests from a clean install on Linux and Windows, because the packages have Windows-only
@@ -169,7 +195,7 @@ jobs:
   # Only this job can write issues; the test jobs, which run repository code and
   # the downloaded OMP, keep a read-only token.
   report-daily-failure:
-    needs: [build-test, live]
+    needs: [build-test, live, telemetry]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
@@ -182,7 +208,7 @@ jobs:
         run: |
           title="CI fails on the latest OMP"
           TAG=$(gh release view --repo can1357/oh-my-pi --json tagName --jq .tagName || true)
-          body="The daily CI run failed against OMP ${TAG:-(not fetched)}: $RUN_URL. Build and host tests: ${{ needs.build-test.result }}. OpenRouter live smoke: ${{ needs.live.result }}. Check for provider availability or credential failures before attributing the failure to OMP."
+          body="CI against OMP ${TAG:-(not fetched)}: $RUN_URL. Builds, host and marketplace: ${{ needs.build-test.result }}. Live provider: ${{ needs.live.result }}. Langfuse: ${{ needs.telemetry.result }}. Check provider availability and infrastructure before attributing the failure to OMP."
           number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then
             gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
