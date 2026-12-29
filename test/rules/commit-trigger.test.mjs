@@ -18,6 +18,8 @@ test("the shipped commit rule matches common Git and eval commit forms", () => {
     "git commit --file msg.txt",
     "git commit \\\n  -m fix",
     "git commit \\\r\n  -m fix",
+    'git add README.md\ngit commit -m "fix: update docs"',
+    'git add README.md\r\ngit commit -m "fix: update docs"',
     'cd repo && git commit -m "message with ; and &&"',
     'repo.commit("a message")',
   ];
