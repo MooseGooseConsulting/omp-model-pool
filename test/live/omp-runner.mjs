@@ -158,6 +158,19 @@ export function findSessionFiles(dir) {
   return out.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
+/** Concatenated text blocks from an assistant message's content, or "" when absent/malformed. */
+function assistantText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  let text = "";
+  for (const block of content) {
+    if (block !== null && typeof block === "object" && block.type === "text" && typeof block.text === "string") {
+      text += block.text;
+    }
+  }
+  return text;
+}
+
 /**
  * Extract what OMP actually did from a session transcript.
  *
@@ -165,6 +178,8 @@ export function findSessionFiles(dir) {
  * the turn it actually ran, so they are the routing evidence. Extension log
  * lines are intentionally not used: they record what the extension asked for,
  * which is exactly the claim under test.
+ *
+ * Keep the final answer separately: a retry can invalidate an earlier match.
  */
 export function readTranscript(file) {
   const raw = readFileSync(file, "utf8");
@@ -174,6 +189,7 @@ export function readTranscript(file) {
     modelsApplied: [],
     assistantModels: [],
     completedAssistantModels: [],
+    lastAssistant: null,
     userTurns: 0,
   };
   for (const line of raw.split(/\r?\n/)) {
@@ -197,15 +213,24 @@ export function readTranscript(file) {
     if (entry.type === "message" && entry.message !== null && typeof entry.message === "object") {
       const message = entry.message;
       if (message.role === "user") result.userTurns += 1;
-      if (message.role === "assistant" && typeof message.model === "string") {
-        const model = typeof message.provider === "string" ? `${message.provider}/${message.model}` : message.model;
-        result.assistantModels.push(model);
-        if (
-          message.stopReason === "stop" &&
-          Array.isArray(message.content) &&
-          message.content.some(block => block?.type === "text" && typeof block.text === "string" && block.text.trim().length > 0)
-        ) {
-          result.completedAssistantModels.push(model);
+      if (message.role === "assistant") {
+        const hasModel = typeof message.model === "string";
+        const model = hasModel
+          ? typeof message.provider === "string"
+            ? `${message.provider}/${message.model}`
+            : message.model
+          : undefined;
+        const turn = {
+          model,
+          stopReason: typeof message.stopReason === "string" ? message.stopReason : undefined,
+          text: assistantText(message.content),
+        };
+        result.lastAssistant = turn;
+        if (hasModel) {
+          result.assistantModels.push(model);
+          if (turn.stopReason === "stop" && turn.text.trim().length > 0) {
+            result.completedAssistantModels.push(model);
+          }
         }
       }
     }

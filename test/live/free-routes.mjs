@@ -446,6 +446,7 @@ export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs
       if (!supportsSmokeChat(entry)) {
         return { status: "fail", routes: [], reason: `${route.selector}: does not advertise bounded text chat` };
       }
+      route.entry = entry;
     }
     return { status: "ok", routes: parsed.routes, reason: "OMP_LIVE_ROUTES override verified against the provider catalogs" };
   }
