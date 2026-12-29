@@ -11,7 +11,7 @@ extension packages, and is also an OMP plugin marketplace that installs them:
 
 ## Managed installations
 
-On a machine with `~/.agentic-configuration/enrolled`, [agentic-configuration](https://github.com/MooseGooseConsulting/agentic-configuration) owns the marketplace revision and all three plugin versions. Change the pins in its `fleet.json` and test them together. To apply the approved pins immediately, run `python scripts/refresh.py once` from that repository. The installation and auto-update commands below are for standalone hosts.
+On a machine with `~/.agentic-configuration/enrolled`, [agentic-configuration](https://github.com/MooseGooseConsulting/agentic-configuration) owns the marketplace revision and all three plugin versions. Change the pins in its `fleet.json` and test them together. Run `agentcfg pull --check` to preview the approved pins and `agentcfg pull` to apply them. The installation and auto-update commands below are for standalone hosts.
 
 ## Standalone installation
 

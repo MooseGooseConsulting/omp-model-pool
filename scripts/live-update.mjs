@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 if (existsSync(join(homedir(), ".agentic-configuration", "enrolled"))) {
-  console.log("live:update: managed by agentic-configuration. Use python scripts/refresh.py once in that repository.");
+  console.log("live:update: managed by agentic-configuration. Run agentcfg pull to apply the approved pins.");
   process.exit(0);
 }
 

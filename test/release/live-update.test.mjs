@@ -22,5 +22,5 @@ test("live:update respects fleet enrollment and otherwise attempts standalone in
   writeFileSync(join(home, ".agentic-configuration", "enrolled"), "");
   const enrolled = run();
   assert.equal(enrolled.status, 0);
-  assert.match(enrolled.stdout, /managed by agentic-configuration/);
+  assert.match(enrolled.stdout, /managed by agentic-configuration\. Run agentcfg pull\b/);
 });
