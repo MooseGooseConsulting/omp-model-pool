@@ -196,10 +196,14 @@ Neither PRs nor ordinary dispatches receive the live credential.
 
 Set `OPENROUTER_API_KEY` in the `openrouter-live` GitHub environment, restricted
 to `main`. Use an inference key with a $0 limit including BYOK, never a management
-key. The job checks that limit before running. It discovers two free models from
-OpenRouter's account-filtered catalog on each run. If a model retires, another
-eligible model can replace it without a code change. If the key's allowlist
-leaves fewer than two, refresh it in OpenRouter; the job won't use paid routes.
+key. Use a dedicated OpenRouter workspace without BYOK credentials so requests
+cannot be routed to your own upstream provider accounts. The job checks the cap,
+then probes up to six verified free models per provider with a short synthetic
+request. It prefers two models from OpenRouter's account-filtered catalog. If
+only one answers, anonymous Kilo can supply a different model for the first
+turn. OpenRouter must serve a rotation and the resume. No model names are
+pinned in CI. If all approved OpenRouter models disappear, refresh the key's
+allowlist rather than enabling paid routes.
 
 - routes must be marked free by the provider's own catalog (`isFree` for Kilo)
   *and* carry all-zero monetary fields. Live catalogs return prices as strings

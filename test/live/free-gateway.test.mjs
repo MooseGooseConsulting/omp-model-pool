@@ -485,6 +485,104 @@ test("ranking keeps the pre-existing order across providers", () => {
   assert.equal(PROVIDER_CHAT_URLS.openrouter, PROVIDERS.openrouter.chatUrl);
 });
 
+test("require-OpenRouter mode probes verified routes, Kilo only as a distinct backup", async () => {
+  const env = {
+    OMP_LIVE_REQUIRE_OPENROUTER: "1",
+    OPENROUTER_API_KEY: REAL_OPENROUTER_KEY,
+    OMP_LIVE_KILO_ANONYMOUS: "1",
+  };
+  const kilo = (id) => ({ ...textCatalogEntry(id), isFree: true });
+  const paid = textCatalogEntry("owner/paid-1b:free", { prompt: "0.0001", completion: "0" });
+  // Catalogs are served per provider; chat probes answer 200 only for ids in
+  // `available` (429 otherwise), like a rate-limited free route would.
+  const run = async ({ openRouterRows, kiloRows, available }) => {
+    const calls = [];
+    const fetchImpl = async (url, options) => {
+      const href = String(url);
+      if (href === PROVIDERS.openrouter.modelsUrl || href === PROVIDERS.kilo.modelsUrl) {
+        const rows = href === PROVIDERS.openrouter.modelsUrl ? openRouterRows : kiloRows;
+        return { ok: true, json: async () => ({ data: rows }) };
+      }
+      const model = JSON.parse(options.body).model;
+      calls.push({ url: href, options, model });
+      return new Response("{}", { status: available.has(model) ? 200 : 429 });
+    };
+    return { calls, selected: await selectRoutes(env, { fetchImpl }) };
+  };
+  const ids = (routes) => routes.map((route) => route.catalogId).sort();
+  const providers = (routes) => routes.map((route) => route.provider).sort();
+
+  // Two available OpenRouter routes win outright; the paid row would rank
+  // first on size but is never probed, because the catalog verdict excludes it.
+  const alpha = "owner/alpha-3b:free";
+  const beta = "owner/beta-8b:free";
+  const backup = "owner/backup-4b:free";
+  const twoOpenRouter = await run({
+    openRouterRows: [paid, textCatalogEntry(beta), textCatalogEntry(alpha)],
+    kiloRows: [kilo(backup)],
+    available: new Set([alpha, beta, backup]),
+  });
+  assert.equal(twoOpenRouter.selected.status, "ok");
+  assert.deepEqual(providers(twoOpenRouter.selected.routes), ["openrouter", "openrouter"]);
+  assert.deepEqual(ids(twoOpenRouter.selected.routes), [alpha, beta].sort());
+  assert.equal(twoOpenRouter.calls.some((call) => call.model === paid.id), false);
+
+  // One limited + one available OpenRouter route: the anonymous Kilo backup
+  // supplies the second slot, without the OpenRouter key being forwarded.
+  const limited = "owner/limited-2b:free";
+  const availableModel = "owner/available-3b:free";
+  const withBackup = await run({
+    openRouterRows: [paid, textCatalogEntry(limited), textCatalogEntry(availableModel)],
+    kiloRows: [kilo(backup)],
+    available: new Set([availableModel, backup]),
+  });
+  assert.equal(withBackup.selected.status, "ok");
+  assert.deepEqual(providers(withBackup.selected.routes), ["kilo", "openrouter"]);
+  assert.deepEqual(ids(withBackup.selected.routes), [availableModel, backup].sort());
+  assert.equal(withBackup.calls.some((call) => call.model === limited), true, "the limited route was probed");
+  const openRouterProbe = withBackup.calls.find((call) => call.url === PROVIDERS.openrouter.chatUrl);
+  assert.equal(openRouterProbe.options.method, "POST");
+  assert.equal(openRouterProbe.options.headers.authorization, `Bearer ${REAL_OPENROUTER_KEY}`);
+  const kiloProbe = withBackup.calls.find((call) => call.url === PROVIDERS.kilo.chatUrl);
+  assert.ok(kiloProbe, "the Kilo backup was probed");
+  assert.equal(Object.hasOwn(kiloProbe.options.headers, "authorization"), false);
+
+  // The same catalog id on both providers counts once: Kilo must supply a
+  // different model, not a second copy of the selected OpenRouter route.
+  const shared = "owner/shared-1b:free";
+  const distinctBackup = "owner/distinct-9b:free";
+  const duplicated = await run({
+    openRouterRows: [textCatalogEntry(shared), textCatalogEntry("owner/other-2b:free")],
+    kiloRows: [kilo(shared), kilo(distinctBackup)],
+    available: new Set([shared, distinctBackup]),
+  });
+  assert.equal(duplicated.selected.status, "ok");
+  assert.deepEqual(providers(duplicated.selected.routes), ["kilo", "openrouter"]);
+  assert.deepEqual(ids(duplicated.selected.routes), [distinctBackup, shared].sort());
+
+  // Every OpenRouter candidate rate-limited: a public Kilo route alone can
+  // never satisfy the pair, so selection is not ok.
+  const allLimited = await run({
+    openRouterRows: [textCatalogEntry(limited), textCatalogEntry("owner/limited-2-5b:free")],
+    kiloRows: [kilo(backup)],
+    available: new Set([backup]),
+  });
+  assert.notEqual(allLimited.selected.status, "ok");
+  assert.deepEqual(allLimited.selected.routes, []);
+  assert.equal(allLimited.calls.some((call) => call.model === limited), true, "the limited route was probed");
+
+  // No eligible OpenRouter row at all (paid only): still not ok, and the
+  // paid row is never probed.
+  const noEligible = await run({
+    openRouterRows: [paid],
+    kiloRows: [kilo(backup), kilo("owner/backup-2-5b:free")],
+    available: new Set([backup, "owner/backup-2-5b:free"]),
+  });
+  assert.notEqual(noEligible.selected.status, "ok");
+  assert.deepEqual(noEligible.selected.routes, []);
+  assert.equal(noEligible.calls.some((call) => call.model === paid.id), false);
+});
+
 // ---------------------------------------------------------------------------
 // relay: local admissions, forwarding shape, upstream handling
 // ---------------------------------------------------------------------------

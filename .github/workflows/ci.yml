@@ -67,6 +67,8 @@ jobs:
         env:
           OMP_BIN: ${{ steps.omp.outputs.path }}
           OMP_LIVE_REQUIRE_INFERENCE: "1"
+          OMP_LIVE_REQUIRE_OPENROUTER: "1"
+          OMP_LIVE_KILO_ANONYMOUS: "1"
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 
   # scripts/hooks/pre-push runs typecheck and unit tests before a push. CI repeats the unit

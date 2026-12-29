@@ -314,6 +314,61 @@ function supportsSmokeChat(entry) {
     && (!Array.isArray(parameters) || parameters.includes("max_tokens"));
 }
 
+// Free models can be listed long after shared capacity is exhausted. Probe only
+// verified routes with a fixed synthetic request, never the user's prompt. This
+// checks availability only: the OMP turns still need their own HTTP and transcript proof.
+async function findAvailablePair(candidates, env, fetchImpl = fetch) {
+  const selected = [];
+  const notes = [];
+  const ranked = rankFreeRoutes(candidates);
+  for (const provider of ["openrouter", "kilo"]) {
+    const key = await resolveProviderCredential(provider, env);
+    if (key === undefined) continue;
+    let attempts = 0;
+    for (const route of ranked) {
+      if (route.provider !== provider || selected.some(r => r.catalogId === route.catalogId)) continue;
+      if (++attempts > 6) break;
+      const headers = { "content-type": "application/json" };
+      if (key) headers.authorization = `Bearer ${key}`;
+      let response;
+      try {
+        response = await fetchImpl(PROVIDERS[provider].chatUrl, {
+          method: "POST",
+          headers,
+          redirect: "error",
+          signal: AbortSignal.timeout(15_000),
+          body: JSON.stringify({
+            model: route.catalogId,
+            messages: [{ role: "user", content: "Reply with exactly: OK" }],
+            max_tokens: 16,
+            stream: true,
+          }),
+        });
+        await response.body?.cancel();
+      } catch (err) {
+        notes.push(`${route.selector}: ${networkHint(err)}`);
+        continue;
+      }
+      if (!response.ok) {
+        notes.push(`${route.selector}: HTTP ${response.status}`);
+        if ([401, 402, 403].includes(response.status)) break;
+        continue;
+      }
+      selected.push(route);
+      if (selected.length === 2) {
+        // Resume on the required provider even if a public route fills slot one.
+        return { status: "ok", routes: selected.reverse(), reason: notes.join("; ") };
+      }
+    }
+    if (!selected.length) break;
+  }
+  return {
+    status: "fail",
+    routes: [],
+    reason: `need two available free models including OpenRouter; ${notes.join("; ")}`,
+  };
+}
+
 /**
  * Pick the smoke routes (public selectors).
  *
@@ -329,9 +384,16 @@ function supportsSmokeChat(entry) {
  */
 export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs } = {}) {
   const rawOverride = typeof userEnv.OMP_LIVE_ROUTES === "string" ? userEnv.OMP_LIVE_ROUTES : "";
+  const requireOpenRouter = userEnv.OMP_LIVE_REQUIRE_OPENROUTER === "1";
+  if (requireOpenRouter && !envProviderKey(userEnv, "openrouter")) {
+    return { status: "fail", routes: [], reason: "OpenRouter credential required" };
+  }
   if (rawOverride.trim().length > 0) {
     const parsed = parseExplicitRoutes(rawOverride);
     if (!parsed.ok) return { status: "fail", routes: [], reason: parsed.reason };
+    if (requireOpenRouter && !parsed.routes.slice(-2).some(route => route.provider === "openrouter")) {
+      return { status: "fail", routes: [], reason: "the rotating pair must include OpenRouter" };
+    }
 
     const providersNeeded = [...new Set(parsed.routes.map((route) => route.provider))];
     const providerKeys = new Map();
@@ -417,6 +479,7 @@ export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs
     const detail = [...notes, `only ${candidates.length} verifiably free text-chat route(s) across the available catalogs`];
     return { status: "skip", routes: [], reason: detail.filter(Boolean).join("; ") };
   }
+  if (requireOpenRouter) return findAvailablePair(candidates, userEnv, fetchImpl);
   return { status: "ok", routes: rankFreeRoutes(candidates).slice(0, 2), reason: "" };
 }
 
