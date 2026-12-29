@@ -222,26 +222,24 @@ export function createIsolatedEnv({ poolConfig, repoRoot, label = "run", provide
     agentDir,
     env,
     ompArgs,
-    /**
-     * Remove this run's root, retrying briefly. Resolves true when it is gone.
-     *
-     * The retry is not defensive padding: the first removal reliably fails on
-     * Windows because a child process handle is still closing, and the same tree
-     * deletes cleanly a moment later. Without the retry, cleanup left a partial
-     * root (`work/` behind) that also defeated the sweep's layout guard, so the
-     * two bugs hid each other.
-     */
+    // OMP's daemon can keep native code mapped after its last client exits.
+    // On Windows let the 30s idle unit and 3s daemon grace expire. Never
+    // kill a shared process or accept a leftover directory as success.
     async cleanup() {
-      for (let attempt = 0; attempt < 10; attempt += 1) {
+      const deadline = performance.now() + (process.platform === "win32" ? 45_000 : 2_000);
+      for (;;) {
         try {
           rmSync(root, { recursive: true, force: true });
-        } catch {
-          // Expected while handles close; the existence check below decides.
+        } catch (error) {
+          if (!["EPERM", "EBUSY", "ENOTEMPTY", "EACCES"].includes(error.code)) throw error;
+          if (performance.now() >= deadline) {
+            console.error(`Sandbox cleanup blocked: ${error.code} at ${error.path}`);
+            return false;
+          }
         }
         if (!existsSync(root)) return true;
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
-      return !existsSync(root);
     },
   };
 }

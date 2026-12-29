@@ -144,11 +144,15 @@ When upgrading, explicitly assign any pool you used to apply by role name. See t
 
 ## What CI proves
 
-The [deterministic check audit](docs/deterministic-audit.md) grades each
-baseline test declaration and host scenario, with the observable failure and
-a counterexample. It is a snapshot, not a promise about future revisions.
 Linux and Windows compile the TypeScript packages and run the Node tests
 and host scenarios below. Coverage upload is reporting, not a quality threshold.
+The direct-pool test reads back the saved edit. A missing cursor is distinct
+from a malformed state file. The rule tests check the command's side effect,
+and both rules and hints exercise a negative judgment as well as a positive one.
+Scripted replies verify delivery, not the quality of a model's decisions.
+
+For historical comparison only: [the pre-enforcement audit at `2fcc38f`](docs/deterministic-audit.md)
+grades the old assertions, including ones since replaced.
 
 ## End-to-end test against a real OMP (offline)
 
