@@ -192,4 +192,4 @@ function main() {
 
 // Compared by real path: run from a symlinked directory, argv[1] and
 // import.meta.url name the same file differently, and main() must still run.
-if (process.argv[1] && realpathSync(path.resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))) main();
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(path.resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))) main();
