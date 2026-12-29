@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 (2026-12-29)
+
+* feat(model-pool): edit pools on one full-screen list (#65)
+
 ## 0.4.0 (2026-12-29)
 
 * feat(model-pool): run a single pool entry on the Fast tier with :fast (#63)
