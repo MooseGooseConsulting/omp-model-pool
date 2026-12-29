@@ -44,6 +44,13 @@ test("changelog: one new section on top of the base, and it can be read back", (
   assert.equal(changelogSection(out, "9.9.9"), "");
 });
 
+test("release: importing the helper with a version argument prints release notes", () => {
+  const scriptUrl = new URL("../../scripts/release/bump.mjs", import.meta.url).href;
+  const source = `import { changelogSection } from ${JSON.stringify(scriptUrl)}; process.stdout.write(changelogSection('# Changelog\\n\\n## 0.3.1 (2026-12-21)\\n\\n* fix: example\\n', process.argv[1]));`;
+  const output = execFileSync(process.execPath, ["--input-type=module", "-e", source, "0.3.1"], { encoding: "utf8" });
+  assert.equal(output, "* fix: example");
+});
+
 test("package.json and lock: only the version changes", () => {
   const pkg = '{\n  "name": "omp-x",\n  "version": "0.3.0",\n  "type": "module"\n}\n';
   assert.equal(withVersion(pkg, "0.4.0"), pkg.replace("0.3.0", "0.4.0"));
