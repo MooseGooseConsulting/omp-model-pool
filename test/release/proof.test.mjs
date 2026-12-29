@@ -86,14 +86,15 @@ test("required jobs must succeed and belong to the selected run/attempt/SHA; dup
     (jobs) => jobs.map((j) => j.name.includes("windows") ? job(j.name, { conclusion: "failure" }) : j),
     (jobs) => jobs.map((j) => j.name.includes("ubuntu") ? job(j.name, { status: "in_progress", conclusion: null }) : j),
   ];
-  for (const transform of transforms) assert.throws(() => prove({ jobs: transform(okJobs()) }), /duplicate|no evidence|not successful/);
+  for (const transform of transforms) assert.throws(() => prove({ jobs: transform(okJobs()) }), /exactly once|not successful/);
   for (const over of [{ head_sha: OTHER }, { run_id: 99 }, { run_attempt: 2 }]) {
     assert.throws(() => prove({ jobs: okJobs().map((j) => job(j.name, over)) }), /does not belong/);
   }
   // In a rerun attempt, evidence claiming any other attempt/run/SHA fails closed.
   const rerun = run({ id: 5, run_attempt: 2 }), first = okJobs(run({ id: 5, run_attempt: 1 }));
   for (const over of [{ run_attempt: 1 }, { run_attempt: 3 }, { run_id: 1 }, { head_sha: OTHER }]) {
-    assert.throws(() => prove({ runs: [rerun], jobsByAttempt: { 1: first, 2: [job("Live provider acceptance", { run_id: 5, run_attempt: 2, ...over })] } }), /does not belong/);
+    const jobs = okJobs(rerun).map(j => j.name.startsWith("Live") ? { ...j, ...over } : j);
+    assert.throws(() => prove({ runs: [rerun], jobsByAttempt: { 1: first, 2: jobs } }), /does not belong/);
   }
 });
 
@@ -118,32 +119,18 @@ test("multiple pages are flattened", () => {
   assert.equal(result.runId, 9);
 });
 
-test("rerun-failed-jobs: earlier same-run successes carry over and the newest rerun wins", () => {
+test("GitHub carries successful jobs into a failed-job rerun; incomplete attempt data is not proof", () => {
   const rerun = run({ id: 5, run_attempt: 2 });
-  const first = okJobs(run({ id: 5, run_attempt: 1 }))
-    .map((j) => j.name.startsWith("Live") ? job(j.name, { run_id: 5, run_attempt: 1, conclusion: "failure" }) : j);
+  const first = okJobs(run({ id: 5 }));
+  const latest = okJobs(rerun);
   const calls = [];
-  const result = prove({ calls, runs: [rerun], jobsByAttempt: { 1: first, 2: [job("Live provider acceptance", { run_id: 5, run_attempt: 2 })] } });
-  assert.equal(result.runId, 5);
-  assert.equal(result.runAttempt, 2);
-  assert.ok(calls.some((c) => c.includes("/actions/runs/5/attempts/1/jobs")));
-  assert.ok(calls.some((c) => c.includes("/actions/runs/5/attempts/2/jobs")));
-});
-
-test("newest execution wins: stale success rescues no failed/skipped rerun, missing key step, or evidence-free latest attempt", () => {
-  const rerun = run({ id: 5, run_attempt: 2 }), first = okJobs(run({ id: 5, run_attempt: 1 }));
-  const live2 = (over = {}) => job("Live provider acceptance", { run_id: 5, run_attempt: 2, ...over });
-  assert.throws(() => prove({ runs: [rerun], jobsByAttempt: { 1: first, 2: [live2({ conclusion: "failure" })] } }), /not successful/);
-  assert.throws(() => prove({ runs: [rerun], jobsByAttempt: { 1: first, 2: [live2({ conclusion: "skipped" })] } }), /not successful/);
-  assert.throws(() => prove({ runs: [rerun], jobsByAttempt: { 1: first, 2: [live2({ steps: [] })] } }), /exactly once/);
-  assert.throws(() => prove({ runs: [rerun], jobsByAttempt: { 1: first, 2: [live2({ steps: [{ name: "Verify the free-only key and run live OpenRouter inference", status: "completed", conclusion: "skipped" }] })] } }), /not successful/);
-  assert.throws(() => prove({ runs: [rerun], jobsByAttempt: { 1: first, 2: [job("filler", { run_id: 5, run_attempt: 2 })] } }), /no required job evidence/);
-});
-
-test("a partial rerun proves nothing when a required job never succeeds in any attempt of the run", () => {
-  const rerun = run({ id: 5, run_attempt: 2 });
-  const first = okJobs(run({ id: 5, run_attempt: 1 })).filter((j) => !j.name.includes("windows"));
-  assert.throws(() => prove({ runs: [rerun], jobsByAttempt: { 1: first, 2: [job("Live provider acceptance", { run_id: 5, run_attempt: 2 })] } }), /no evidence/);
+  assert.equal(prove({ calls, runs: [rerun], jobsByAttempt: { 1: first, 2: latest } }).runAttempt, 2);
+  assert.ok(!calls.some(c => c.includes("/attempts/1/")));
+  const proveRetry = jobs => prove({ runs: [rerun], jobsByAttempt: { 1: first, 2: jobs } });
+  assert.throws(() => proveRetry(latest.filter(j => j.name.startsWith("Live"))), /exactly once/);
+  for (const conclusion of ["failure", "skipped"]) {
+    assert.throws(() => proveRetry(latest.map(j => j.name.startsWith("Live") ? { ...j, conclusion } : j)), /not successful/);
+  }
 });
 
 test("invalid commit or repository fails before any read", () => {

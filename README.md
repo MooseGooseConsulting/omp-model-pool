@@ -113,8 +113,9 @@ One pull request is one release. There is no separate release pull request.
 4. **The Release workflow checks each version's introducing merge**, not
    just today's tip. The latest full CI run on that exact `main` SHA must pass
    both platforms, Live provider acceptance, Langfuse acceptance and Native
-   judge quality. After an outage use **Re-run failed jobs**. Release checks
-   the newest execution of each job and its critical steps within that run.
+   judge quality. After an outage use **Re-run failed jobs**. GitHub includes
+   the earlier successful jobs in the new attempt. Release checks all required
+   jobs and their critical steps in that latest attempt only.
    A skipped step, a different run's results, a newer commit or an offline
    dispatch cannot supply missing evidence. After successful full CI,
    Release verifies the triggering revision even if no version changed.

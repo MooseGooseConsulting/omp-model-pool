@@ -12,8 +12,8 @@ name: Release
 # (scripts/release/proof.mjs): the latest credible run of the trusted
 # ci.yml workflow on that SHA — a main push, schedule or opted-in
 # workflow_dispatch in this repository — completed successfully with
-# the latest execution of each required job and its critical steps
-# successful within that run, including after a failed-job rerun. A later edit to
+# every required job and its critical steps successful in the latest
+# attempt, including after a failed-job rerun. A later edit to
 # the same version's manifest is not an introduction and can never
 # confer proof; historical backfills are held to the same rule. The
 # only code executed here is from this checkout of main; candidate

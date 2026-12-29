@@ -2,13 +2,9 @@
 // Exact-commit CI proof for a release candidate: the latest credible
 // ci.yml run on the exact SHA on main (push, schedule or
 // workflow_dispatch in this repo) must be completed successfully, and
-// within that run alone the newest execution of every required job
-// must be successful with its key steps successful. Rerun-failed-jobs
-// retries only failed jobs, so earlier successes in the same run are
-// carried over; previous run ids never prove anything, and a newer
-// failure/skipped/missing step supersedes any stale success. Strict
-// per-attempt metadata and duplicate evidence fail closed. Read-only;
-// executes no candidate code.
+// its latest attempt must include every required job and critical step.
+// GitHub carries successful jobs into a failed-job rerun. Never fill
+// missing evidence from an earlier attempt ourselves. Read-only.
 // Usage: node scripts/release/proof.mjs --commit <sha> --repo <owner/repo>
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
@@ -59,29 +55,13 @@ export function proveCommit({ commit, repository, readPages = ghReadPages } = {}
   if (!Number.isInteger(run.id) || run.id <= 0 || !Number.isInteger(run.run_attempt) || run.run_attempt < 1) throw new Error("latest CI run is malformed (id/run_attempt)");
   if (run.status !== "completed") throw new Error(`latest CI run ${run.id} is ${run.status ?? "unknown"}, not completed`);
   if (run.conclusion !== "success") throw new Error(`latest CI run ${run.id} concluded ${run.conclusion ?? "unknown"}, not success`);
-  // Only this run id, same SHA. Collect every attempt so a
-  // rerun-failed-jobs attempt (which repeats only failed jobs) can
-  // carry over earlier successes of this run; newest per job wins below.
-  const executions = new Map();
-  let latestAttemptHasRequired = false;
-  for (let attempt = 1; attempt <= run.run_attempt; attempt++) {
-    const jobs = collect(`repos/${repository}/actions/runs/${run.id}/attempts/${attempt}/jobs`, "jobs");
-    const seen = new Set();
-    for (const job of jobs) {
-      if (!REQUIRED_JOBS.includes(job?.name)) continue;
-      if (seen.has(job.name)) throw new Error(`duplicate evidence for job '${job.name}' in run ${run.id} attempt ${attempt}`);
-      seen.add(job.name);
-      if (job.head_sha?.toLowerCase() !== sha || job.run_id !== run.id || job.run_attempt !== attempt)
-        throw new Error(`job '${job.name}' does not belong to run ${run.id} attempt ${attempt} at ${sha}`);
-      executions.set(job.name, job);
-      if (attempt === run.run_attempt) latestAttemptHasRequired = true;
-    }
-  }
-  if (run.run_attempt > 1 && !latestAttemptHasRequired)
-    throw new Error(`latest attempt ${run.run_attempt} of run ${run.id} has no required job evidence; stale success from earlier attempts proves nothing`);
+  const jobs = collect(`repos/${repository}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`, "jobs");
   for (const name of REQUIRED_JOBS) {
-    const job = executions.get(name);
-    if (!job) throw new Error(`job '${name}' has no evidence in run ${run.id} attempts 1-${run.run_attempt} at ${sha}`);
+    const matches = jobs.filter(job => job?.name === name);
+    if (matches.length !== 1) throw new Error(`job '${name}' must appear exactly once in run ${run.id} attempt ${run.run_attempt}`);
+    const [job] = matches;
+    if (job.head_sha?.toLowerCase() !== sha || job.run_id !== run.id || job.run_attempt !== run.run_attempt)
+      throw new Error(`job '${name}' does not belong to run ${run.id} attempt ${run.run_attempt} at ${sha}`);
     if (job.status !== "completed" || job.conclusion !== "success")
       throw new Error(`job '${name}' is ${job.status ?? "unknown"}/${job.conclusion ?? "unknown"}, not successful`);
     if (!Array.isArray(job.steps)) throw new Error(`job '${name}' in run ${run.id} attempt ${job.run_attempt} has no step evidence`);
