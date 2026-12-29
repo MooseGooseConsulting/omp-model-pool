@@ -91,7 +91,19 @@ function metaValue(container, shortKey) {
   return undefined;
 }
 
-async function pollReadback(traceId, spanId) {
+/** The exact score(s) production must post for one trace: stable id, value and comment all derive from the span. */
+function expectedScoresFor(spanId, { pickSkill, readSkill }) {
+  if (readSkill && pickSkill) {
+    return [{ name: "hint_followed", value: 1, comment: `loaded:${skill}`, id: `skill-hints:hint_followed:${spanId}:${skill}` }];
+  }
+  if (readSkill) {
+    // The judge fixture puts probability 0 on the skill, so production's missed-hint reason is score=0.00.
+    return [{ name: "missed_hint", value: 1, comment: `${skill} (score=0.00)`, id: `skill-hints:missed_hint:${spanId}:${skill}` }];
+  }
+  return [{ name: "hint_followed", value: 0, comment: `unread:${skill}`, id: `skill-hints:hint_followed:${spanId}:${skill}` }];
+}
+
+async function pollReadback(traceId, spanId, expectedScores) {
   const deadline = performance.now() + readbackTimeoutMs;
   let snapshot;
   for (;;) {
@@ -112,7 +124,7 @@ async function pollReadback(traceId, spanId) {
       snapshot.traceStatus === 200 &&
       snapshot.trace.id === traceId &&
       snapshot.observations.some(obs => obs?.id === spanId && obs?.traceId === traceId) &&
-      snapshot.scores.some(s => s?.name === "hint_followed" && s?.traceId === traceId && s?.observationId === spanId);
+      expectedScores.every(expected => snapshot.scores.some(s => s?.name === expected.name && s?.id === expected.id && s?.value === expected.value && s?.traceId === traceId && s?.observationId === spanId));
     if (complete) return snapshot;
     if (performance.now() >= deadline) {
       throw Error(`Readback timeout: trace HTTP ${snapshot.traceStatus}, observations HTTP ${snapshot.observationsStatus} (${snapshot.observations.length}), scores HTTP ${snapshot.scoresStatus} (${snapshot.scores.length})`);
@@ -121,40 +133,47 @@ async function pollReadback(traceId, spanId) {
   }
 }
 
-function assertCorrelatedReadback(snapshot, traceId, spanId, cwdBasename) {
+function assertCorrelatedReadback(snapshot, traceId, spanId, cwdBasename, expectedScores, pickSkill) {
   assert.equal(snapshot.traceStatus, 200, `trace readback returned HTTP ${snapshot.traceStatus}, expected 200`);
   assert.equal(snapshot.trace.id, traceId, "readback trace id does not match the logged traceId");
   const tags = snapshot.trace.tags;
   assert.ok(Array.isArray(tags), "readback trace carries no tags array");
-  for (const expectedTag of ["skill-hints", "agent:main", "hinted"]) {
+  for (const expectedTag of ["skill-hints", "agent:main", pickSkill ? "hinted" : "no-hint"]) {
     assert.ok(tags.includes(expectedTag), `readback trace is missing production tag ${expectedTag}`);
   }
+  if (!pickSkill) assert.ok(!tags.includes("hinted"), "readback trace unexpectedly carries the hinted tag");
   assert.equal(String(metaValue(snapshot.trace, "project")), cwdBasename, "trace metadata project does not match the work folder name");
 
   const matched = snapshot.observations.filter(obs => obs?.id === spanId);
   assert.equal(matched.length, 1, `expected exactly one ingested observation with the logged spanId, found ${matched.length}`);
   const observation = matched[0];
   assert.equal(observation.traceId, traceId, "ingested observation is not correlated to the logged traceId");
-  assert.equal(String(metaValue(observation, "hintedCount")), "1", "observation metadata hintedCount is not exactly 1");
+  assert.equal(String(metaValue(observation, "hintedCount")), pickSkill ? "1" : "0", "observation metadata hintedCount does not match the judge outcome");
   assert.equal(String(metaValue(observation, "topSkill")), skill, "observation metadata topSkill does not match the synthetic skill");
   assert.equal(String(metaValue(observation, "agentKind")), "main", "observation metadata agentKind is not main");
   assert.equal(String(metaValue(observation, "cwd")), cwdBasename, "observation metadata cwd is not the work folder name");
 
-  const matchingScores = snapshot.scores.filter(s => s?.name === "hint_followed" && s?.traceId === traceId);
-  assert.equal(matchingScores.length, 1, `expected exactly one hint_followed score for the trace, found ${matchingScores.length}`);
-  const score = matchingScores[0];
-  assert.equal(score.value, 0, "hint_followed score value is not exactly 0");
-  assert.equal(score.observationId, spanId, "score observationId does not match the logged spanId");
-  assert.equal(score.comment, `unread:${skill}`, "score comment does not match the production unread marker");
-  assert.equal(score.id, `skill-hints:hint_followed:${spanId}:${skill}`, "score id does not match the production stable id");
-  if (score.dataType !== undefined) assert.equal(score.dataType, "NUMERIC", "score dataType is not NUMERIC");
+  const traceScores = snapshot.scores.filter(s => s?.traceId === traceId);
+  assert.equal(traceScores.length, expectedScores.length, `expected exactly ${expectedScores.length} production score(s) for the trace, found ${traceScores.length}`);
+  for (const expected of expectedScores) {
+    const matching = traceScores.filter(s => s?.name === expected.name && s?.id === expected.id);
+    assert.equal(matching.length, 1, `expected exactly one ${expected.name} score with the production stable id, found ${matching.length}`);
+    const score = matching[0];
+    assert.equal(score.value, expected.value, `${expected.name} score value does not match the production outcome`);
+    assert.equal(score.observationId, spanId, "score observationId does not match the logged spanId");
+    assert.equal(score.comment, expected.comment, "score comment does not match the production marker");
+    if (score.dataType !== undefined) assert.equal(score.dataType, "NUMERIC", "score dataType is not NUMERIC");
+  }
   return observation;
 }
 const ownerBefore = hashOwnerConfig();
 
 const fullCanary = `SYNTH-LIVE-CANARY-FULL-${randomUUID()}`;
 const noneCanary = `SYNTH-LIVE-CANARY-NONE-${randomUUID()}`;
-scrubValues.push(fullCanary, noneCanary);
+const hintedCanary = `SYNTH-LIVE-CANARY-HINTED-${randomUUID()}`;
+const missedCanary = `SYNTH-LIVE-CANARY-MISSED-${randomUUID()}`;
+const canaries = [fullCanary, noneCanary, hintedCanary, missedCanary];
+scrubValues.push(...canaries);
 
 let fixture;
 let judge;
@@ -163,14 +182,22 @@ let failure;
 const turns = [];
 const judgments = [];
 let activePrompt = "";
+let judgePicksSkill = true;
+let readSkillOnTurn = false;
 
 try {
   fixture = await startLoopbackFixture({
-    scriptedReply(body) {
-      if (JSON.stringify(body.messages).includes(activePrompt)) {
-        turns.push(body);
-        return { text: "fixture done" };
+    scriptedReply(body, { tools }) {
+      if (!JSON.stringify(body.messages).includes(activePrompt)) return;
+      turns.push(body);
+      // On a read phase the first chat request emits a real read tool call;
+      // OMP executes it and the follow-up request (now carrying the tool
+      // result) finishes the turn as text.
+      const hasToolResult = Array.isArray(body.messages) && body.messages.some(message => message?.role === "tool");
+      if (readSkillOnTurn && !hasToolResult && tools?.includes("read")) {
+        return { tool: { name: "read", args: { path: `skill://${skill}` } } };
       }
+      return { text: "fixture done" };
     },
   });
   judge = createServer(async (request, response) => {
@@ -183,11 +210,13 @@ try {
     const body = JSON.parse(Buffer.concat(chunks).toString());
     judgments.push(body);
     const criteria = body.questions?.skill?.criteria ?? {};
+    const noneKey = Object.hasOwn(criteria, "none") ? "none" : "__no_skill__";
+    const winner = judgePicksSkill ? skill : noneKey;
     const probabilities = Object.fromEntries(
-      Object.keys(criteria).map(key => [key, key === skill ? 1 : 0]),
+      Object.keys(criteria).map(key => [key, key === winner ? 1 : 0]),
     );
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
-      answers: { skill: { type: "choice", choice: skill, confidence: 1, probabilities } },
+      answers: { skill: { type: "choice", choice: winner, confidence: 1, probabilities } },
       usage: { input_tokens: 5, output_tokens: 1 },
     }));
   });
@@ -262,7 +291,9 @@ try {
   mkdirSync(configDir, { recursive: true });
   const cwdBasename = path.basename(root.workDir);
 
-  async function runPhase(phaseName, telemetryPayload, canary) {
+  async function runPhase(phaseName, telemetryPayload, canary, { pickSkill = true, readSkill = false } = {}) {
+    judgePicksSkill = pickSkill;
+    readSkillOnTurn = readSkill;
     writeFileSync(path.join(configDir, "config.json"), JSON.stringify({ telemetryPayload }), "utf8");
     const promptText = `Explain how to check a thermocouple against a reference thermometer. Run marker ${canary}`;
     activePrompt = promptText;
@@ -281,24 +312,50 @@ try {
     assert.ok(String(judgments.at(-1)?.state?.request ?? "").includes(canary), "the judge request did not carry this phase's prompt");
     const criteria = judgments.at(-1)?.questions?.skill?.criteria ?? {};
     assert.ok(Object.hasOwn(criteria, skill), "the synthetic skill was offered to the judge");
-    assert.equal(turns.length, turnsBefore + 1, "OMP completed one chat request for this prompt");
+    // A read phase is two chat requests: the read tool call, then the
+    // follow-up carrying its result. An unread phase is one.
+    assert.equal(turns.length, turnsBefore + (readSkill ? 2 : 1), "OMP did not complete the expected chat requests for this prompt");
+    const firstTurn = JSON.stringify(turns[turnsBefore]?.messages ?? "");
+    if (pickSkill) {
+      assert.match(firstTurn, /Matched skill\(s\) for this turn/, "OMP did not forward the hint to the chat model");
+      assert.ok(firstTurn.includes(`read skill://${skill}`), "the forwarded hint does not name the synthetic skill");
+    } else {
+      assert.doesNotMatch(firstTurn, /Matched skill\(s\) for this turn/, "a hint was injected even though the judge chose none");
+      assert.ok(!firstTurn.includes(`read skill://${skill}`), "the chat model was told to read the skill even though the judge chose none");
+    }
+    if (readSkill) {
+      const followUp = JSON.stringify(turns.at(-1)?.messages ?? "");
+      assert.ok(followUp.includes("Fixture skill body."), "the follow-up chat request does not carry the real read result containing the skill body");
+    }
 
     const freshLog = existsSync(logPath) ? readFileSync(logPath).subarray(logBefore).toString("utf8") : "";
-    const judgeLines = freshLog.split("\n")
+    const entries = freshLog.split("\n")
       .map(line => { try { return JSON.parse(line); } catch { return undefined; } })
-      .filter(entry => entry?.event === "judge" && typeof entry.traceId === "string" && typeof entry.spanId === "string");
+      .filter(entry => entry !== undefined);
+    const judgeLines = entries.filter(entry => entry?.event === "judge" && typeof entry.traceId === "string" && typeof entry.spanId === "string");
     assert.ok(judgeLines.length >= 1, "hints.log has no judge line with a span context for this prompt");
     const judgeLine = judgeLines.at(-1);
     const expectedHash = createHash("sha256").update(promptText).digest("hex").slice(0, 12);
     assert.equal(judgeLine.promptHash, expectedHash, "the judge log line does not belong to this phase's prompt");
+    assert.deepEqual(judgeLine.hinted, pickSkill ? [skill] : [], "the judge log line does not match this phase's judge outcome");
     const { traceId, spanId } = judgeLine;
     assert.match(traceId, /^[0-9a-f]{32}$/);
     assert.match(spanId, /^[0-9a-f]{16}$/);
     assert.notEqual(traceId, "0".repeat(32), "OMP handed the extension an all-zero traceId");
     assert.notEqual(spanId, "0".repeat(16), "OMP handed the extension an all-zero spanId");
 
-    const snapshot = await pollReadback(traceId, spanId);
-    const observation = assertCorrelatedReadback(snapshot, traceId, spanId, cwdBasename);
+    if (readSkill) {
+      const loadLines = entries.filter(entry => entry?.event === "load" && entry?.name === skill);
+      assert.ok(loadLines.length >= 1, "hints.log has no load line for the real skill read");
+      const loadLine = loadLines.at(-1);
+      assert.equal(loadLine.ref, `skill://${skill}`, "the load line does not carry the real read reference");
+      assert.equal(loadLine.wasHinted, pickSkill, "the load line wasHinted does not match this phase's judge outcome");
+      assert.equal(loadLine.traceId, traceId, "the load line traceId does not match the judge line");
+    }
+
+    const expectedScores = expectedScoresFor(spanId, { pickSkill, readSkill });
+    const snapshot = await pollReadback(traceId, spanId, expectedScores);
+    const observation = assertCorrelatedReadback(snapshot, traceId, spanId, cwdBasename, expectedScores, pickSkill);
 
     if (telemetryPayload === "full") {
       assert.ok(observation.input !== undefined && observation.input !== null, "full-payload phase: ingested observation has no input");
@@ -306,15 +363,19 @@ try {
     } else {
       assert.ok(observation.input == null && observation.output == null, "payload-disabled phase: ingested observation unexpectedly carries input/output");
       const serialized = JSON.stringify({ trace: snapshot.trace, observations: snapshot.observations, scores: snapshot.scores });
-      assert.ok(!serialized.includes(canary), "payload-disabled phase: synthetic marker leaked into the Langfuse readback");
-      assert.ok(!serialized.includes(fullCanary), "payload-disabled phase: earlier phase's marker leaked into this trace");
+      for (const phaseCanary of canaries) {
+        assert.ok(!serialized.includes(phaseCanary), "payload-disabled phase: a synthetic marker leaked into the Langfuse readback");
+      }
       assert.ok(!serialized.includes("langfuse.observation.input"), "payload-disabled phase: payload attribute key leaked into the readback");
     }
-    console.log(`PASS langfuse-live ${phaseName}: correlated trace ${traceId.slice(0, 8)}… + exact hint_followed=0 score; payload ${telemetryPayload === "full" ? "present (positive control)" : "absent"}`);
+    const scoreSummary = expectedScores.map(expected => `${expected.name}=${expected.value}`).join(", ");
+    console.log(`PASS langfuse-live ${phaseName}: correlated trace ${traceId.slice(0, 8)}… + exact ${scoreSummary} score; payload ${telemetryPayload === "full" ? "present (positive control)" : "absent"}`);
   }
 
   await runPhase("full-payload", "full", fullCanary);
   await runPhase("payload-disabled", "none", noneCanary);
+  await runPhase("hinted-read", "none", hintedCanary, { pickSkill: true, readSkill: true });
+  await runPhase("unhinted-read", "none", missedCanary, { pickSkill: false, readSkill: true });
 
   assert.deepEqual(diffManifests(ownerBefore, hashOwnerConfig()), [], "owner OMP configuration changed");
   console.log("PASS langfuse-live: real OMP trace ingestion + exact production score readback verified against ephemeral Langfuse v3; owner config untouched");

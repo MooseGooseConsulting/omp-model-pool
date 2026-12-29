@@ -5,25 +5,35 @@ import { proveCommit } from "../../scripts/release/proof.mjs";
 const COMMIT = "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3";
 const OTHER = "1111111111111111111111111111111111111111";
 const REPO = "octo/repo";
-const NAMES = [
-  "build-test (ubuntu-latest)", "build-test (windows-latest)",
-  "Live provider acceptance", "Langfuse acceptance",
-];
+// Independent oracle for the required jobs/key steps in ci.yml.
+const STEPS = {
+  "build-test (ubuntu-latest)": ["Build and unit tests with coverage", "E2E against real OMP (loopback fixture)"],
+  "build-test (windows-latest)": ["Build and unit tests", "E2E against real OMP (loopback fixture)"],
+  "Live provider acceptance": ["Verify the free-only key and run live OpenRouter inference"],
+  "Langfuse acceptance": ["Read back OMP spans and scores in a disposable Langfuse project"],
+  "Native judge quality": ["Evaluate skill decisions"],
+};
+const NAMES = Object.keys(STEPS);
 const run = (overrides = {}) => ({
   id: 1, path: ".github/workflows/ci.yml", event: "push", head_sha: COMMIT, head_branch: "main",
   status: "completed", conclusion: "success", run_attempt: 1, created_at: "2026-01-01T00:00:00Z",
   head_repository: { full_name: REPO }, repository: { full_name: REPO }, ...overrides,
 });
 const job = (name, overrides = {}) => ({
-  name, status: "completed", conclusion: "success", head_sha: COMMIT, run_id: 1, run_attempt: 1, ...overrides,
+  name, status: "completed", conclusion: "success", head_sha: COMMIT, run_id: 1, run_attempt: 1,
+  steps: (STEPS[name] ?? []).map((n) => ({ name: n, status: "completed", conclusion: "success" })), ...overrides,
 });
 const okJobs = (r = run()) => NAMES.map((name) => job(name, { run_id: r.id, run_attempt: r.run_attempt }));
-function prove({ runs, runPages, jobs, jobPages, calls = [] } = {}) {
+function prove({ runs, runPages, jobs, jobsByAttempt, jobPagesByAttempt, calls = [] } = {}) {
   return proveCommit({
     commit: COMMIT, repository: REPO,
     readPages: (path) => {
       calls.push(path);
-      return path.includes("ci.yml/runs") ? (runPages ?? [{ workflow_runs: runs ?? [run()] }]) : (jobPages ?? [{ jobs: jobs ?? okJobs() }]);
+      if (path.includes("ci.yml/runs")) return runPages ?? [{ workflow_runs: runs ?? [run()] }];
+      const attempt = Number(path.match(/attempts\/(\d+)\/jobs/)?.[1]);
+      if (jobPagesByAttempt) return jobPagesByAttempt[attempt] ?? [{ jobs: [] }];
+      if (jobsByAttempt) return [{ jobs: jobsByAttempt[attempt] ?? [] }];
+      return [{ jobs: jobs ?? okJobs() }];
     },
   });
 }
@@ -49,7 +59,7 @@ test("an offline diagnostic can neither supply nor shadow full proof", () => {
     /concluded failure/);
 });
 
-test("the latest credible run wins; stale greens rescue neither failure nor in-progress", () => {
+test("the latest credible run wins; stale greens from previous run ids rescue neither failure nor in-progress", () => {
   const newer = run({ id: 2, created_at: "2026-01-02T00:00:00Z" });
   assert.equal(prove({ runs: [run({ conclusion: "failure" }), newer], jobs: okJobs(newer) }).runId, 2);
   assert.throws(() => prove({ runs: [run(), run({ id: 3, conclusion: "failure", created_at: "2026-01-02T00:00:00Z" })] }), /concluded failure/);
@@ -67,7 +77,7 @@ test("untrusted runs prove nothing: wrong SHA/branch/event/path, fork, missing h
   assert.throws(() => prove({ runs: [] }), /no trusted CI run/);
 });
 
-test("required jobs must appear exactly once, succeed, and belong to the selected run/attempt/SHA", () => {
+test("required jobs must succeed and belong to the selected run/attempt/SHA; duplicate evidence fails closed", () => {
   const transforms = [
     (jobs) => jobs.filter((j) => j.name !== "Langfuse acceptance"),
     (jobs) => jobs.map((j) => j.name.startsWith("Live") ? job("Live provider smoke") : j),
@@ -80,25 +90,47 @@ test("required jobs must appear exactly once, succeed, and belong to the selecte
   for (const over of [{ head_sha: OTHER }, { run_id: 99 }, { run_attempt: 2 }]) {
     assert.throws(() => prove({ jobs: okJobs().map((j) => job(j.name, over)) }), /does not belong/);
   }
+  // In a rerun attempt, evidence claiming any other attempt/run/SHA fails closed.
+  const rerun = run({ id: 5, run_attempt: 2 }), first = okJobs(run({ id: 5, run_attempt: 1 }));
+  for (const over of [{ run_attempt: 1 }, { run_attempt: 3 }, { run_id: 1 }, { head_sha: OTHER }]) {
+    const jobs = okJobs(rerun).map(j => j.name.startsWith("Live") ? { ...j, ...over } : j);
+    assert.throws(() => prove({ runs: [rerun], jobsByAttempt: { 1: first, 2: jobs } }), /does not belong/);
+  }
 });
 
-test("multiple pages are flattened and only the latest attempt's jobs are read", () => {
-  const calls = [];
-  const promoted = run({ id: 9, run_attempt: 2, event: "workflow_dispatch", display_title: "CI (full acceptance)" });
+test("key steps must appear exactly once and succeed; skipped work inside a green job proves nothing", () => {
+  for (const name of NAMES) for (const stepName of STEPS[name]) {
+    assert.throws(() => prove({ jobs: okJobs().map((j) => j.name === name ? job(name, { steps: j.steps.filter((s) => s.name !== stepName) }) : j) }), /exactly once/);
+    assert.throws(() => prove({ jobs: okJobs().map((j) => j.name === name ? job(name, { steps: j.steps.map((s) => s.name === stepName ? { ...s, conclusion: "skipped" } : s) }) : j) }), /not successful/);
+  }
+  const ubuntu = "build-test (ubuntu-latest)";
+  assert.throws(() => prove({ jobs: okJobs().map((j) => j.name === ubuntu ? job(j.name, { steps: [...j.steps, j.steps[0]] }) : j) }), /exactly once/);
+  assert.throws(() => prove({ jobs: okJobs().map((j) => j.name === ubuntu ? job(j.name, { steps: undefined }) : j) }), /no step evidence/);
+  assert.throws(() => prove({ jobs: okJobs().map((j) => j.name === ubuntu ? job(j.name, { steps: j.steps.map((s) => s.name === "Build and unit tests with coverage" ? { ...s, name: "Build and unit tests" } : s) }) : j) }), /exactly once/);
+});
+
+test("multiple pages are flattened", () => {
+  const promoted = run({ id: 9 });
+  const all = okJobs(promoted);
   const result = prove({
-    calls,
     runPages: [{ workflow_runs: [run({ head_sha: OTHER })] }, { workflow_runs: [promoted] }],
-    jobPages: [{ jobs: [job("filler", { run_id: 9, run_attempt: 2 })] }, { jobs: okJobs(promoted) }],
+    jobPagesByAttempt: { 1: [{ jobs: all.slice(0, 2) }, { jobs: all.slice(2) }] },
   });
   assert.equal(result.runId, 9);
-  assert.equal(result.runAttempt, 2);
-  assert.ok(calls.some((c) => c.includes("/actions/runs/9/attempts/2/jobs")));
 });
 
-test("a partial rerun attempt proves nothing", () => {
-  const promoted = run({ id: 5, run_attempt: 2 });
-  const jobs = okJobs(promoted).filter((j) => !j.name.includes("windows"));
-  assert.throws(() => prove({ runs: [promoted], jobs }), /exactly once/);
+test("GitHub carries successful jobs into a failed-job rerun; incomplete attempt data is not proof", () => {
+  const rerun = run({ id: 5, run_attempt: 2 });
+  const first = okJobs(run({ id: 5 }));
+  const latest = okJobs(rerun);
+  const calls = [];
+  assert.equal(prove({ calls, runs: [rerun], jobsByAttempt: { 1: first, 2: latest } }).runAttempt, 2);
+  assert.ok(!calls.some(c => c.includes("/attempts/1/")));
+  const proveRetry = jobs => prove({ runs: [rerun], jobsByAttempt: { 1: first, 2: jobs } });
+  assert.throws(() => proveRetry(latest.filter(j => j.name.startsWith("Live"))), /exactly once/);
+  for (const conclusion of ["failure", "skipped"]) {
+    assert.throws(() => proveRetry(latest.map(j => j.name.startsWith("Live") ? { ...j, conclusion } : j)), /not successful/);
+  }
 });
 
 test("invalid commit or repository fails before any read", () => {

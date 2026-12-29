@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { createIsolatedEnv, diffManifests, hashOwnerConfig } from "../live/isolated-env.mjs";
 import { parseJsonOutput, runOmp } from "../live/omp-runner.mjs";
 import { FIXTURE_PROVIDER, startLoopbackFixture, writeModelsYaml } from "./loopback.mjs";
+import { exerciseSearchGuard, exerciseSkillHints } from "./extension-host.mjs";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const baseline = "6e735648d3d9c858140bdc964319615d9a3a7a67"; // all three extensions at 0.3.0
@@ -15,6 +16,24 @@ const marker = "omp-fixture-rules-predecessor";
 const readJson = file => JSON.parse(readFileSync(file, "utf8"));
 const catalogPath = dir => path.join(dir, ".omp-plugin", "marketplace.json");
 const packagePath = (dir, name) => path.join(dir, "packages", name);
+// Independent of the shipped catalog: deriving membership from the catalog
+// would let a dropped plugin shrink the install silently.
+const EXPECTED_PLUGINS = [
+  { name: "model-pool", source: "./packages/model-pool" },
+  { name: "rules", source: "./packages/rules" },
+  { name: "search-guard", source: "./packages/search-guard" },
+  { name: "skill-hints", source: "./packages/skill-hints" },
+];
+const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
+function assertCatalog(catalog) {
+  assert.equal(catalog.name, "omp-model-pool", "marketplace name");
+  assert.deepEqual(
+    catalog.plugins.map(({ name, source }) => ({ name, source })).sort(byName),
+    [...EXPECTED_PLUGINS].sort(byName),
+    "marketplace catalog must list exactly the four canonical plugins",
+  );
+}
 const discovery = new Set(["/", "/live", "/version", "/v1/models", "/v1/cluster/auth", "/v1/system/info",
   "/.well-known/serviceinfo"].map(url => `unexpected request GET ${url}`));
 
@@ -68,8 +87,13 @@ async function verifyInstall(profile, omp, catalog, reference, chat, { predecess
   const files = readdirSync(profile.homeDir, { recursive: true }).filter(f => path.basename(f) === "installed_plugins.json");
   assert.equal(files.length, 1, "expected a single installed-plugin registry");
   const registry = readJson(path.join(profile.homeDir, files[0])).plugins;
+  assert.deepEqual(
+    Object.keys(registry).sort(),
+    EXPECTED_PLUGINS.map(p => `${p.name}@${catalog.name}`).sort(),
+    "installed registry must contain exactly the four plugins",
+  );
   const home = realpathSync(profile.homeDir) + path.sep;
-  for (const { name } of catalog.plugins) {
+  for (const { name } of EXPECTED_PLUGINS) {
     const id = `${name}@${catalog.name}`;
     const source = packagePath(reference, name);
     const { version, files: declared } = readJson(path.join(source, "package.json"));
@@ -128,7 +152,8 @@ async function exercise(upgrade) {
     const revision = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, env: profile.env, encoding: "utf8" }).trim();
     archive(profile, revision, target);
     const catalog = readJson(catalogPath(target));
-    const ids = catalog.plugins.map(p => `${p.name}@${catalog.name}`);
+    assertCatalog(catalog);
+    const ids = EXPECTED_PLUGINS.map(p => `${p.name}@${catalog.name}`);
     if (upgrade) stageBaseline(profile, market, target, catalog);
     else cpSync(target, market, { recursive: true });
     chat = await startLoopbackFixture({ maxCapturedRequests: 60, scriptedReply: () => ({ text: "fixture done" }) });
@@ -148,7 +173,16 @@ async function exercise(upgrade) {
       assert.ok(state.equals(readFileSync(profile.stateFile)), "pool state must survive upgrade byte for byte");
     }
     await verifyInstall(profile, omp, catalog, target, chat, { rotated: upgrade });
-    console.log(`PASS ${upgrade ? "upgrade from 0.3.0 + predecessor rules" : "clean install"} to ${revision}: installed versions, manifest and declared Git files, rules and pool rotation`);
+    // Installed (never `-e` source) search-guard and skill-hints, in this
+    // same profile, after both the clean install and the upgraded install.
+    const host = {
+      agentDir: profile.agentDir, workDir: profile.workDir, rootDir: profile.root,
+      sessionDir: profile.sessionDir, overlayFile: profile.overlayFile, env: profile.env, timeoutMs: 60_000,
+    };
+    await exerciseSkillHints(host);
+    await exerciseSearchGuard(host);
+    await exerciseSearchGuard(host, { mounted: true });
+    console.log(`PASS ${upgrade ? "upgrade from 0.3.0 + predecessor rules" : "clean install"} to ${revision}: installed versions, manifest and declared Git files, rules, pool rotation, installed skill-hints and search-guard`);
   } finally {
     const closed = await chat?.close();
     assert.ok(await profile.cleanup(), "marketplace profile cleanup");

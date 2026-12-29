@@ -106,14 +106,18 @@ One pull request is one release. There is no separate release pull request.
 3. **Wait for both platform checks and `verify-versions` on the final commit.**
    The latter uses the base branch's calculator to check the PR title, versions,
    lock and changelogs. If the bump bot pushes a correction, its new head
-   needs its own checks. Standalone machines using `marketplace.autoUpdate auto`
+   needs its own checks. A branch dispatch must identify exactly one open
+   PR to `main` at that head or version verification fails.
+   Standalone machines using `marketplace.autoUpdate auto`
    can pick up a version increase on `main` before a GitHub tag exists.
 4. **The Release workflow checks each version's introducing merge**, not
    just today's tip. The latest full CI run on that exact `main` SHA must pass
-   both platforms, Live provider acceptance and Langfuse acceptance in the
-   same attempt. A skip, partial rerun or newer green commit cannot substitute.
-   Offline dispatches don't count. Use **Re-run all jobs** on the latest
-   full main run for that revision after an outage. After successful full CI,
+   both platforms, Live provider acceptance, Langfuse acceptance and Native
+   judge quality. After an outage use **Re-run failed jobs**. GitHub includes
+   the earlier successful jobs in the new attempt. Release checks all required
+   jobs and their critical steps in that latest attempt only.
+   A skipped step, a different run's results, a newer commit or an offline
+   dispatch cannot supply missing evidence. After successful full CI,
    Release verifies the triggering revision even if no version changed.
    Starting Release manually only scans for untagged versions. In either case
    a backfill needs its own introducing revision's proof. It tags the merge
@@ -205,8 +209,10 @@ These checks use transcripts, HTTP captures, stored configuration and tool resul
   of the checked-out revision. A second profile upgrades the three published
   `0.3.0` extensions to that same revision. Only the **starting** rules
   package uses a synthetic older version because it has no previous release.
-  The suite checks installed versions, manifests and declared Git files, rendered rules, preserved
-  pool state and the next model served without a source extension override.
+  The suite requires the four expected plugin names and sources independently
+  of what the catalog advertises. Both profiles exercise skill hints and search
+  interception from the installed plugins, alongside file checks, rendered
+  rules, preserved pool state and rotation. No source extension overrides.
   It doesn't test GitHub cloning, automatic rollout or fleet configuration.
 
 CI downloads the latest upstream Linux x64 and Windows x64 OMP binaries and
@@ -220,10 +226,12 @@ the issue "CI fails on the latest OMP". Release publishing waits for passing CI.
 OMP_LIVE_KILO_ANONYMOUS=1 OMP_LIVE_REQUIRE_INFERENCE=1 npm run test:live
 ```
 
-On `main`, pushes and the daily run include **Live provider acceptance**
-and **Langfuse acceptance**. Check **Also verify real inference** for the
-same checks in a manual CI run. Neither PRs nor ordinary dispatches receive
-the inference credential. The anonymous command above checks rotations and
+On `main`, pushes and the daily run include **Live provider acceptance**,
+**Native judge quality** and **Langfuse acceptance**. Check **Also verify real
+inference** for the same checks in a manual run on `main`. A branch with an
+open PR can select disposable Langfuse separately without provider secrets.
+PRs and offline dispatches receive no inference credentials.
+The anonymous command above checks rotations and
 resume only. To exercise the full provider job locally, also supply the
 restricted key below and set `OMP_LIVE_REQUIRE_OPENROUTER=1`.
 
@@ -279,22 +287,27 @@ or proven-unfree selections fail instead of silently choosing another route.
 runner. Run `bash test/live/langfuse-stack.sh` after building with `OMP_BIN`
 set, on a disposable Linux machine with Docker Compose. It uses generated
 credentials and synthetic prompts. A scripted judge makes the outcome known;
-the OMP exporter and score writer are real. The test reads the matching
-trace, judgment observation and unread `hint_followed=0` score back from
-Langfuse. A full-payload control must contain the prompt marker, and the
-disabled case must omit it. This isn't a check of a production deployment,
-retention, or all score types.
+the OMP exporter and score writer are real. The test correlates traces,
+observations and scores for unread hints (`hint_followed=0`), actual skill
+reads after a hint (`hint_followed=1`) and reads without a hint (`missed_hint=1`).
+Full capture must contain the prompt marker; disabled capture must omit it.
+This tests neither production retention nor a production deployment.
 
-**Native judge quality** is a separate opt-in measurement: provide
-`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_WORKERS_AI_API_TOKEN` to
-`npm run test:judge`. It sends only the [24 fixed synthetic cases](test/live/judge-cases.mjs)
-and six descriptions to Workers AI `clef-flash`, using the shipped question,
-picker and default thresholds. It reports mismatches and latency percentiles.
-It fails on any service or answer-format error, precision below 80%, recall
-below two thirds or more than two false alarms on the twelve negatives.
-These are regression floors on a balanced sample, not field estimates.
-This uses the account's inference allowance; no shared Cloudflare token is
-installed in Actions. It doesn't run OMP's catalog selection or replace the
+**Native judge quality** uses the `skill-hints-judge` environment restricted
+to `main`. Set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_WORKERS_AI_API_TOKEN`
+(Workers AI Read for that account only). Locally use `npm run test:judge`.
+Each full run uses up to 30 Workers AI `clef-flash` requests on the account's
+inference allowance. Only [fixed synthetic cases](test/live/judge-cases.mjs)
+and six skill descriptions are used, with the shipped question, picker and
+default thresholds. No user history is uploaded.
+
+Against a fixed reference of 12 correct positives and one false alarm on
+12 negatives, allow at most one additional miss and one additional false
+alarm. Require ≥80% precision, at least one correct positive in each category,
+and no category with both negatives misclassified. The six separate context
+switches allow at most two false alarms. Any service or format error fails.
+These small regression checks don't measure field accuracy, run OMP's
+catalog selection or replace the
 [evaluation on real prompts](docs/skill-hints/evaluation.md).
 
 ## API (tests / hosts)

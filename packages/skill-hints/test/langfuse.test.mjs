@@ -28,6 +28,30 @@ test("loadOtelEnv reads OMP's isolated agentDir/.env and lets process env overri
   assert.equal(resolveLangfuseTarget(overridden)?.authHeader, "Basic fromshell");
 });
 
+test("resolveLangfuseTarget prefers the OTLP endpoint origin over explicit Langfuse URL settings", () => {
+  const auth = { LANGFUSE_PUBLIC_KEY: "pk-lf-x", LANGFUSE_SECRET_KEY: "sk-lf-y" };
+  // The traces endpoint wins over the generic endpoint and both explicit URL settings.
+  assert.equal(resolveLangfuseTarget({
+    ...auth,
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "https://otel.example/api/public/otel/v1/traces",
+    OTEL_EXPORTER_OTLP_ENDPOINT: "https://generic.example/api/public/otel/v1/traces",
+    LANGFUSE_BASE_URL: "https://explicit.example",
+    LANGFUSE_HOST: "https://host.example",
+  })?.baseUrl, "https://otel.example");
+  assert.equal(resolveLangfuseTarget({
+    ...auth,
+    OTEL_EXPORTER_OTLP_ENDPOINT: "https://generic.example/api/public/otel/v1/traces",
+    LANGFUSE_BASE_URL: "https://explicit.example",
+  })?.baseUrl, "https://generic.example");
+  // Without the Langfuse OTLP path marker there is no derivable origin, so the explicit URL wins.
+  assert.equal(resolveLangfuseTarget({
+    ...auth,
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "https://otel.example/v1/traces",
+    LANGFUSE_BASE_URL: "https://explicit.example/",
+    LANGFUSE_HOST: "https://host.example",
+  })?.baseUrl, "https://explicit.example");
+});
+
 test("buildLangfuseAttributes gates payload capture and postLangfuseScore rejects all-zero traceIds", async () => {
   const skill = { name: "research", description: "Gather primary sources", filePath: "/s/SKILL.md", ref: "skill://research" };
   const attrs = buildLangfuseAttributes({

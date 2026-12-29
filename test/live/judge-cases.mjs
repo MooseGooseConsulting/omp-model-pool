@@ -13,6 +13,10 @@
 // - Negations appear in both positives (image-compress-jpegs,
 //   spreadsheet-dedupe-customers) and negatives (pdf-read-summary-not-merge,
 //   spreadsheet-formula-tax, audio-live-translation).
+// A separate frozen validation slice (`validationCases` below) adds one
+// contextual near-miss negative per skill: a completed fitting task in the
+// context, then a follow-up ask outside that skill's description. It is
+// scored and reported separately, never merged into the 24-case totals.
 
 export const candidates = [
   {
@@ -228,5 +232,62 @@ export const cases = [
     prompt:
       "Summarize these written meeting notes (notes.txt) into five bullet points. It is already text — I just need the short summary, no transcription.",
     expected: null,
+  },
+];
+
+// --- Frozen validation slice: one contextual near-miss negative per skill.
+// Pattern drawn from ordinary follow-up requests ("thanks, now …"): the
+// context shows a completed task that fits a candidate skill, but the new
+// ask falls outside that skill's description, so expected is null for all
+// six. Synthetic text only; do not merge into `cases` totals above. ---
+
+export const validationCases = [
+  {
+    id: "pdf-validation-context-summary",
+    prompt:
+      "Thanks — now write a one-paragraph summary of the merged contract's payment terms for my colleague. No file output needed, just the summary text.",
+    expected: null,
+    context:
+      "User: Merge contract-final.pdf, payment-terms.pdf, and exhibit-a.pdf into one combined PDF.\nAssistant did: merged the three PDFs into combined-contract.pdf.\nAssistant said: Done — combined-contract.pdf keeps every page in order.",
+  },
+  {
+    id: "spreadsheet-validation-context-chart",
+    prompt:
+      "Now turn that cleaned sales.csv into a chart of monthly totals and tell me in words whether revenue is trending up.",
+    expected: null,
+    context:
+      "User: Clean sales.csv: remove duplicate rows, trim stray spaces, and normalize the dates.\nAssistant did: cleaned sales.csv.\nAssistant said: Done — sales.csv is tidied, values unchanged.",
+  },
+  {
+    id: "image-validation-context-background",
+    prompt:
+      "Next, remove the background from portrait.png and keep only the person, on a plain white background.",
+    expected: null,
+    context:
+      "User: Resize portrait.png to exactly 800×800 pixels, centre-cropped, for the avatar slot.\nAssistant did: resized portrait.png to 800×800.\nAssistant said: Done — portrait.png now fits the avatar slot.",
+  },
+  {
+    id: "git-validation-context-release-notes",
+    prompt:
+      "Draft the release notes for v1.5.0 from the last ten commit messages, grouped by feature and fix.",
+    expected: null,
+    context:
+      "User: Find which commit between v1.4.0 and HEAD introduced the parser regression.\nAssistant did: ran git bisect with the failing test script.\nAssistant said: Commit b7c1d2 introduced it; the bisect is finished.",
+  },
+  {
+    id: "sql-validation-context-insert-rows",
+    prompt:
+      "Now insert the 50 rows in the snippet below into the users table and confirm the new row count.",
+    expected: null,
+    context:
+      "User: This PostgreSQL query takes nine seconds; tune it with EXPLAIN.\nAssistant did: rewrote the query and suggested an index.\nAssistant said: The tuned query now runs in 40 ms; that work is finished.",
+  },
+  {
+    id: "audio-validation-context-trim-silence",
+    prompt:
+      "Next, trim the first 30 seconds of silence from interview.mp3 and boost the volume throughout. Keep the transcript exactly as it is.",
+    expected: null,
+    context:
+      "User: Turn interview.mp3 into a written transcript with timestamps.\nAssistant did: transcribed interview.mp3 into interview-transcript.txt.\nAssistant said: Done — transcript with speaker timestamps is saved.",
   },
 ];
