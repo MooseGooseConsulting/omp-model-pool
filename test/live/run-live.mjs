@@ -1,6 +1,5 @@
-// Optional internet smoke suite: prove the pool extension rotates real OMP
-// runs across *verified free* routes —
-// strictly free, strictly optional, and never spending a paid token.
+// Live acceptance: verify OMP rotation and exact answers over free routes.
+// Optional locally; mandatory for release proof on main.
 //
 // Not part of `npm test` (that globs *.test.mjs). Run via `npm run test:live`.
 //
@@ -11,7 +10,7 @@
 //   * isolation: the sandbox OMP child gets a fresh home, a dummy per-run
 //     bearer, and a generated `models.yml` that routes the `smoke-…` providers
 //     to a loopback relay. Real provider credentials stay in this process and
-//     are forwarded only by the relay, only for admitted, allowlisted
+//     are used only for provider-specific catalog and verified free inference
 //     requests. Before any proxied inference, `omp models --json` must already
 //     list every supplied isolated selector, so OMP cannot silently fall back to a
 //     paid or unverified route.
@@ -22,7 +21,7 @@
 //
 // Anything unproven is reported as skipped with the reason, never as a pass.
 // OMP_LIVE_REQUIRE_INFERENCE=1 also fails the run unless all three live turns
-// pass, so a hosted smoke job cannot appear green after a provider skip.
+// pass. OMP_LIVE_REQUIRE_OPENROUTER=1 adds tool and child-recovery checks.
 // Secrets, headers, env values, and raw request errors are never printed.
 // Credentials resolve inside this process only — KILO_API_KEY and
 // OPENROUTER_API_KEY from the invoking environment — and never reach the
@@ -41,6 +40,9 @@ import {
   writeRunManifest,
 } from "./isolated-env.mjs";
 import { findSessionFiles, parseJsonOutput, readTranscript, runOmp } from "./omp-runner.mjs";
+import { makeChallenge, matchesChallenge } from "./challenge.mjs";
+import { verifyToolRoundTrip } from "./tool-acceptance.mjs";
+import { verifyDelegatedRecovery } from "./delegation-acceptance.mjs";
 import {
   acceptedEvidence,
   cursorExpectation,
@@ -57,7 +59,6 @@ import {
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 /** The pool extension package; the live harness itself stays at the root. */
 const POOL_PACKAGE = path.join(repoRoot, "packages", "model-pool");
-const PROMPT = "Reply with exactly: OK";
 const OMP_RUN_TIMEOUT_MS = 240_000;
 /** Credential env overrides that may exist in the invoking environment, never in the sandbox. */
 const SECRET_ENV_KEYS = ["KILO_API_KEY", "OPENROUTER_API_KEY"];
@@ -140,6 +141,7 @@ function collectSandboxTranscripts(isolated, started) {
 async function runSmokePool({ isolated, gateway, smokePool }) {
   let run2TranscriptFile;
   let cursor = 0;
+  const challenges = smokePool.map(() => makeChallenge());
 
   for (let i = 0; i < smokePool.length; i += 1) {
     const expected = smokePool[i];
@@ -147,7 +149,7 @@ async function runSmokePool({ isolated, gateway, smokePool }) {
     const filesBefore = new Set(findSessionFiles(isolated.sessionDir).map((s) => s.file));
     const countsBefore = gateway.snapshot();
     const res = await runOmp(
-      [...isolated.ompArgs, "--model", "pool/default", "-p", PROMPT],
+      [...isolated.ompArgs, "--model", "pool/default", "-p", challenges[i].prompt],
       { cwd: isolated.workDir, env: isolated.env, timeoutMs: OMP_RUN_TIMEOUT_MS },
     );
     const countsAfter = gateway.snapshot();
@@ -201,8 +203,9 @@ async function runSmokePool({ isolated, gateway, smokePool }) {
       record(name, "fail", "unadmitted route: no wire request for the expected model");
     } else if (!successfulResponse) {
       record(name, "fail", "no successful HTTP response from the expected free route");
-    } else if (!withAssistants[0].completedAssistantModels.includes(expected)) {
-      record(name, "fail", "no completed assistant text in the transcript for the expected model");
+    } else if (!matchesChallenge(withAssistants[0], expected, challenges[i].expected)) {
+      const turn = withAssistants[0].lastAssistant;
+      record(name, "fail", `wrong challenge answer (stop: ${turn?.stopReason}, ${turn?.text.length} chars)`);
     } else {
       completedInferenceTurns += 1;
       const upstream = newStatuses.map((s) => (typeof s === "number" ? `HTTP ${s}` : String(s))).join(", ");
@@ -210,7 +213,7 @@ async function runSmokePool({ isolated, gateway, smokePool }) {
       record(
         name,
         "pass",
-        `ran on ${publicSelectorFromSmokeIdentity(expected)} with ${admitted} admitted request(s); upstream: ${upstream}`,
+        `exact fresh challenge on ${publicSelectorFromSmokeIdentity(expected)} with ${admitted} admitted request(s); upstream: ${upstream}`,
       );
     }
     // The cursor follows the *accepted* pick, not the wire request: OMP commits
@@ -244,18 +247,18 @@ async function runSmokePool({ isolated, gateway, smokePool }) {
   if (run2TranscriptFile === undefined) {
     record("exact resume does not re-rotate", "skip", "no passing second transcript to resume");
   } else {
-    await runResumePhase({ isolated, gateway, smokePool, cursorValue: cursor, transcriptFile: run2TranscriptFile });
+    await runResumePhase({ isolated, gateway, smokePool, cursorValue: cursor, transcriptFile: run2TranscriptFile, challenge: challenges[1] });
   }
 }
 
-async function runResumePhase({ isolated, gateway, smokePool, cursorValue, transcriptFile }) {
+async function runResumePhase({ isolated, gateway, smokePool, cursorValue, transcriptFile, challenge }) {
   const expected = smokePool[1];
   // Snapshot before the resume runs: a no-op resume that exits 0 must not
   // inherit the qualifying turns already in the file.
   const before = existsSync(transcriptFile) ? readTranscript(transcriptFile) : undefined;
   const countsBefore = gateway.snapshot();
   const res = await runOmp(
-    [...isolated.ompArgs, "--resume", transcriptFile, "-p", PROMPT],
+    [...isolated.ompArgs, "--resume", transcriptFile, "-p", challenge.resumePrompt],
     { cwd: isolated.workDir, env: isolated.env, timeoutMs: OMP_RUN_TIMEOUT_MS },
   );
   const countsAfter = gateway.snapshot();
@@ -278,13 +281,14 @@ async function runResumePhase({ isolated, gateway, smokePool, cursorValue, trans
   const providerProblem = firstSkippableUpstreamProblem(newStatuses);
   if (
     last === expected && addedCompletedAssistant === 1 && admitted >= 1 &&
+    matchesChallenge(transcript, expected, challenge.resumeExpected) &&
     newStatuses.some(status => status >= 200 && status < 300)
   ) {
     completedInferenceTurns += 1;
     record(
       "exact resume does not re-rotate",
       "pass",
-      `resumed turn added one assistant turn on the restored ${publicSelectorFromSmokeIdentity(expected)} ` +
+      `resumed turn recalled the previous token and answered the new challenge on ${publicSelectorFromSmokeIdentity(expected)} ` +
         `(${addedUser} user / ${addedAssistant} assistant turn(s) added)`,
     );
   } else if (providerProblem !== "" && admitted >= 1 && addedCompletedAssistant === 0) {
@@ -293,7 +297,7 @@ async function runResumePhase({ isolated, gateway, smokePool, cursorValue, trans
     record(
       "exact resume does not re-rotate",
       "fail",
-      "the resumed transcript changed without completed assistant text and a successful response from the expected free route",
+      "resume must solve the history-dependent challenge with a new completed assistant response and successful HTTP status",
     );
   } else if (complete) {
     record(
@@ -439,6 +443,19 @@ async function main() {
     record("isolated model registry lists all smoke selectors", "pass", isolatedSelectors.join(", "));
 
     await runSmokePool({ isolated, gateway, smokePool });
+    if (process.env.OMP_LIVE_REQUIRE_OPENROUTER === "1") {
+      for (const [name, verify, evidence] of [
+        ["OpenRouter tool round trip", verifyToolRoundTrip, "validated arguments and exact answer using a fresh tool result"],
+        ["delegated recovery", verifyDelegatedRecovery, "real OMP child recovered from a controlled failure via OpenRouter"],
+      ]) {
+        try {
+          await verify(routes.at(-1), providerKeys.openrouter);
+          record(name, "pass", evidence);
+        } catch (error) {
+          record(name, "fail", error.message.slice(0, 200));
+        }
+      }
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     record("live smoke", "fail", `crashed without a staged result: ${message.slice(0, 200)}`);

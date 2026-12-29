@@ -1,10 +1,22 @@
 name: Release
 
-# Tags and publishes each package whose version on main has no tag yet, once CI
-# has passed on that commit. The version bump itself arrives with the pull
-# request (see version-bump.yml); machines with marketplace.autoUpdate auto
-# install a plugin when its version on main goes up. Tags and GitHub releases
-# are the record; nothing is published to npm.
+# Tags and publishes each package whose version was introduced on
+# first-parent main and has no tag yet. The version bump itself arrives
+# with the pull request (see version-bump.yml); machines with
+# marketplace.autoUpdate auto install a plugin when its version on main
+# goes up. Tags and GitHub releases are the record; nothing is
+# published to npm.
+#
+# A version is tagged at the exact commit that introduced it on
+# first-parent main, and only with exact-commit proof
+# (scripts/release/proof.mjs): the latest credible run of the trusted
+# ci.yml workflow on that SHA — a main push, schedule or opted-in
+# workflow_dispatch in this repository — completed successfully with
+# every required job successful in its latest attempt. A later edit to
+# the same version's manifest is not an introduction and can never
+# confer proof; historical backfills are held to the same rule. The
+# only code executed here is from this checkout of main; candidate
+# commits are read as data (git show), never executed.
 
 on:
   workflow_run:
@@ -27,46 +39,29 @@ concurrency:
 jobs:
   release:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule'))
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule' ||
+         (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.display_title == 'CI (full acceptance)'))))
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
     steps:
-      - name: Release only the tip of main, and only once CI passed on it
-        id: gate
-        env:
-          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          tip=$(gh api "repos/$REPO/commits/main" --jq .sha)
-          latest=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$tip&status=completed&per_page=100" --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch" or .event == "schedule")] | sort_by(.created_at) | last | .conclusion // "none"')
-          if [ -n "$RUN_SHA" ] && [ "$RUN_SHA" != "$tip" ]; then
-            echo "CI passed on $RUN_SHA, but main is now at $tip; its own CI run decides." >> "$GITHUB_STEP_SUMMARY"
-            echo "go=false" >> "$GITHUB_OUTPUT"
-          elif [ "$latest" != "success" ]; then
-            echo "The latest CI run for main at $tip is '$latest'; nothing released." >> "$GITHUB_STEP_SUMMARY"
-            echo "go=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "go=true" >> "$GITHUB_OUTPUT"
-            echo "tip=$tip" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Checkout the tested commit
-        if: steps.gate.outputs.go == 'true'
+      - name: Checkout main (the only code executed is from here)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.gate.outputs.tip }}
+          ref: main
           fetch-depth: 0
           persist-credentials: false
 
-      # Every untagged version introduced after the package's oldest tag is
-      # tagged at the commit that introduced it, the merge machines installed it
-      # from. A version main moved past before its CI finished, or whose release
-      # failed, is still recorded on a later run.
-      - name: Tag and publish each new version
-        if: steps.gate.outputs.go == 'true'
+      # Every untagged version introduced on first-parent main is tagged
+      # at the commit that introduced it, once that exact commit has CI
+      # proof. A version whose proof is missing, stale or failed blocks
+      # its tag (and fails the run at the end, without stopping the
+      # other releases); the next release run retries it.
+      - name: Tag and publish each new version with exact-commit proof
         run: |
           failed=""
           for pkg in packages/*/package.json; do
@@ -77,11 +72,29 @@ jobs:
               c=$(git rev-list -n 1 "$t")
               if [ -z "$floor" ] || git merge-base --is-ancestor "$c" "$floor"; then floor=$c; fi
             done
-            for commit in $(git log --reverse --format=%H ${floor:+"$floor..HEAD"} -- "$pkg"); do
+            seen_versions=""
+            for commit in $(git log --reverse --first-parent --format=%H ${floor:+"$floor..HEAD"} -- "$pkg"); do
               version=$(git show "$commit:$pkg" 2> /dev/null | jq -r '.version // empty' || true)
               [ -n "$version" ] || continue
+              parent_version=""
+              if git rev-parse -q --verify "$commit^1" > /dev/null; then
+                parent_version=$(git show "$commit^1:$pkg" 2> /dev/null | jq -r '.version // empty' || true)
+              fi
+              # Only the commit that introduced this version can tag it:
+              # its first parent held a different (or no) version.
+              [ "$version" != "$parent_version" ] || continue
+              # A version introduced once is never proofed or tagged again
+              # at a later re-introduction (failed introduction, revert,
+              # then the same version again).
+              case " $seen_versions " in *" $version "*) continue;; esac
+              seen_versions="$seen_versions $version"
               tag="$name-v$version"
               if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then continue; fi
+              if ! node scripts/release/proof.mjs --commit "$commit" --repo "$REPO"; then
+                failed="$failed $tag"
+                echo "- BLOCKED $tag at ${commit:0:7}: no exact-commit CI proof" >> "$GITHUB_STEP_SUMMARY"
+                continue
+              fi
               git show "$commit:$dir/CHANGELOG.md" > changelog.md 2> /dev/null || : > changelog.md
               node scripts/release/bump.mjs --release-notes "$version" --changelog changelog.md > notes.md
               # One failed release does not stop the others; the run fails at the end.
@@ -95,6 +108,6 @@ jobs:
             done
           done
           if [ -n "$failed" ]; then
-            echo "Not released:$failed. The next passing CI run retries them." >> "$GITHUB_STEP_SUMMARY"
+            echo "Not released:$failed. The next release run retries them." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi

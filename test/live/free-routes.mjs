@@ -321,12 +321,18 @@ async function findAvailablePair(candidates, env, fetchImpl = fetch) {
   const selected = [];
   const notes = [];
   const ranked = rankFreeRoutes(candidates);
+  // The first responding OpenRouter route becomes the resume + function
+  // target. Prefer tool support before spending the bounded probe budget.
+  const canCall = route => route.provider === "openrouter" &&
+    Array.isArray(route.entry.supported_parameters) && route.entry.supported_parameters.includes("tools");
+  ranked.sort((a, b) => Number(canCall(b)) - Number(canCall(a)));
   for (const provider of ["openrouter", "kilo"]) {
     const key = await resolveProviderCredential(provider, env);
     if (key === undefined) continue;
     let attempts = 0;
     for (const route of ranked) {
       if (route.provider !== provider || selected.some(r => r.catalogId === route.catalogId)) continue;
+      if (!selected.length && !canCall(route)) continue;
       if (++attempts > 6) break;
       const headers = { "content-type": "application/json" };
       if (key) headers.authorization = `Bearer ${key}`;
@@ -373,7 +379,7 @@ async function findAvailablePair(candidates, env, fetchImpl = fetch) {
   return {
     status: "fail",
     routes: [],
-    reason: `need two available free models including OpenRouter; ${notes.join("; ")}`,
+    reason: `need two available free models including a tool-capable OpenRouter route; ${notes.join("; ")}`,
   };
 }
 
@@ -446,6 +452,7 @@ export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs
       if (!supportsSmokeChat(entry)) {
         return { status: "fail", routes: [], reason: `${route.selector}: does not advertise bounded text chat` };
       }
+      route.entry = entry;
     }
     return { status: "ok", routes: parsed.routes, reason: "OMP_LIVE_ROUTES override verified against the provider catalogs" };
   }

@@ -491,6 +491,7 @@ test("require-OpenRouter mode probes verified routes, Kilo only as a distinct ba
     OPENROUTER_API_KEY: REAL_OPENROUTER_KEY,
     OMP_LIVE_KILO_ANONYMOUS: "1",
   };
+  const withTools = id => ({ ...textCatalogEntry(id), supported_parameters: ["max_tokens", "tools"] });
   const kilo = (id) => ({ ...textCatalogEntry(id), isFree: true });
   const paid = textCatalogEntry("owner/paid-1b:free", { prompt: "0.0001", completion: "0" });
   // Catalogs are served per provider; chat probes answer 200 only for ids in
@@ -520,7 +521,7 @@ test("require-OpenRouter mode probes verified routes, Kilo only as a distinct ba
   const beta = "owner/beta-8b:free";
   const backup = "owner/backup-4b:free";
   const twoOpenRouter = await run({
-    openRouterRows: [paid, textCatalogEntry(beta), textCatalogEntry(alpha)],
+    openRouterRows: [paid, withTools(beta), textCatalogEntry(alpha)],
     kiloRows: [kilo(backup)],
     available: new Set([alpha, beta, backup]),
   });
@@ -528,10 +529,17 @@ test("require-OpenRouter mode probes verified routes, Kilo only as a distinct ba
   assert.deepEqual(providers(twoOpenRouter.selected.routes), ["openrouter", "openrouter"]);
   assert.deepEqual(ids(twoOpenRouter.selected.routes), [alpha, beta].sort());
   assert.equal(twoOpenRouter.calls.some((call) => call.model === paid.id), false);
+  assert.equal(twoOpenRouter.selected.routes.at(-1).catalogId, beta, "resume on the tool-capable model, not the smaller text-only one");
+  const textOnly = await run({
+    openRouterRows: [textCatalogEntry(alpha), textCatalogEntry(beta)],
+    kiloRows: [kilo(backup)], available: new Set([alpha, beta, backup]),
+  });
+  assert.equal(textOnly.selected.status, "fail");
+  assert.equal(textOnly.calls.length, 0, "no requests without an eligible function target");
 
   const broken = ["owner/error-1b:free", "owner/empty-1b:free", "owner/stream-1b:free"];
   const recovered = await run({
-    openRouterRows: [...broken, alpha, beta].map(id => textCatalogEntry(id)),
+    openRouterRows: [...broken, alpha, beta].map(withTools),
     kiloRows: [],
     available: new Set([alpha, beta]),
     replies: {
@@ -555,7 +563,7 @@ test("require-OpenRouter mode probes verified routes, Kilo only as a distinct ba
   const limited = "owner/limited-2b:free";
   const availableModel = "owner/available-3b:free";
   const withBackup = await run({
-    openRouterRows: [paid, textCatalogEntry(limited), textCatalogEntry(availableModel)],
+    openRouterRows: [paid, withTools(limited), withTools(availableModel)],
     kiloRows: [kilo(backup)],
     available: new Set([availableModel, backup]),
   });
@@ -575,7 +583,7 @@ test("require-OpenRouter mode probes verified routes, Kilo only as a distinct ba
   const shared = "owner/shared-1b:free";
   const distinctBackup = "owner/distinct-9b:free";
   const duplicated = await run({
-    openRouterRows: [textCatalogEntry(shared), textCatalogEntry("owner/other-2b:free")],
+    openRouterRows: [withTools(shared), withTools("owner/other-2b:free")],
     kiloRows: [kilo(shared), kilo(distinctBackup)],
     available: new Set([shared, distinctBackup]),
   });
@@ -586,7 +594,7 @@ test("require-OpenRouter mode probes verified routes, Kilo only as a distinct ba
   // Every OpenRouter candidate rate-limited: a public Kilo route alone can
   // never satisfy the pair, so selection is not ok.
   const allLimited = await run({
-    openRouterRows: [textCatalogEntry(limited), textCatalogEntry("owner/limited-2-5b:free")],
+    openRouterRows: [withTools(limited), withTools("owner/limited-2-5b:free")],
     kiloRows: [kilo(backup)],
     available: new Set([backup]),
   });
@@ -704,7 +712,7 @@ test("local rejections never touch the upstream fetch", async () => {
   );
 });
 
-test("admitted requests forward exactly four fields to the fixed provider base", async () => {
+test("admitted requests forward only chat content and fixed generation settings to the provider base", async () => {
   const calls = [];
   await withGateway(
     { routes: SMOKE_SELECTORS, providerKeys: { kilo: REAL_KILO_KEY }, fetchImpl: sseUpstream(calls) },
@@ -740,7 +748,8 @@ test("admitted requests forward exactly four fields to the fixed provider base",
       assert.equal(call.init.headers.authorization, `Bearer ${REAL_KILO_KEY}`);
 
       const forwarded = JSON.parse(call.init.body);
-      assert.deepEqual(Object.keys(forwarded).sort(), ["max_tokens", "messages", "model", "stream"]);
+      assert.deepEqual(Object.keys(forwarded).sort(), ["max_tokens", "messages", "model", "stream", "temperature"]);
+      assert.equal(forwarded.temperature, 0);
       assert.equal(forwarded.model, SMOKE_MODEL); // the exact verified id
       assert.equal(forwarded.stream, true);
       assert.equal(forwarded.max_tokens, FORWARD_MAX_TOKENS);

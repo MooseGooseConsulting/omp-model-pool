@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { acceptedEvidence, cursorExpectation } from "./free-routes.mjs";
 import { readTranscript } from "./omp-runner.mjs";
+import { makeChallenge, matchesChallenge } from "./challenge.mjs";
 
 const EXPECTED = "smoke-openrouter/liquid/lfm-3-1.7b:free";
 
@@ -141,4 +142,154 @@ describe("live cursor oracle", () => {
     assert.equal(decision.expected, 0);
   });
 
+});
+
+describe("challenge oracle", () => {
+  const assistant = ({ model = EXPECTED, provider, stopReason = "stop", text }) => ({
+    type: "message",
+    message: {
+      role: "assistant",
+      ...(provider === undefined ? {} : { provider }),
+      model,
+      ...(stopReason === undefined ? {} : { stopReason }),
+      content: [{ type: "text", text }],
+    },
+  });
+  const user = (content) => ({ type: "message", message: { role: "user", content } });
+  const parse = (name, entries) => readTranscript(writeTranscript(name, entries));
+
+  it("makes fresh high-entropy challenges whose resume prompt hides the first token", () => {
+    const first = makeChallenge();
+    const second = makeChallenge();
+    assert.notEqual(first.expected, second.expected, "a fresh token is minted per challenge");
+    assert.notEqual(first.resumeExpected, second.resumeExpected);
+    assert.ok(first.prompt.includes(first.expected), "the fresh prompt instructs the exact token");
+    const suffix = first.resumeExpected.slice(first.expected.length + 1);
+    assert.ok(!first.prompt.includes(suffix), "the suffix was not given before the resume");
+    assert.ok(first.resumePrompt.includes(suffix), "the resume prompt carries only the new suffix");
+    assert.ok(!first.resumePrompt.includes(first.expected), "the resume prompt must not leak the first token");
+  });
+
+  it("accepts a fresh turn only on the last assistant's exact trimmed text", () => {
+    const challenge = makeChallenge();
+    const parsed = parse("challenge-valid.jsonl", [
+      header,
+      user(challenge.prompt),
+      assistant({ text: `  ${challenge.expected}\n` }),
+    ]);
+    assert.equal(matchesChallenge(parsed, EXPECTED, challenge.expected), true);
+    assert.equal(matchesChallenge(parsed, EXPECTED, challenge.resumeExpected), false);
+  });
+
+  it("requires the resumed turn to combine the recalled token with the new suffix", () => {
+    const challenge = makeChallenge();
+    const dialogue = (lastText) => [
+      header,
+      user(challenge.prompt),
+      assistant({ text: challenge.expected }),
+      user(challenge.resumePrompt),
+      assistant({ text: lastText }),
+    ];
+    const resumed = parse("challenge-resumed.jsonl", dialogue(challenge.resumeExpected));
+    assert.equal(matchesChallenge(resumed, EXPECTED, challenge.resumeExpected), true);
+    assert.equal(
+      matchesChallenge(resumed, EXPECTED, challenge.expected),
+      false,
+      "echoing the first token alone is stale once the resume turn lands",
+    );
+    const echoedFirst = parse("challenge-stale.jsonl", dialogue(challenge.expected));
+    assert.equal(matchesChallenge(echoedFirst, EXPECTED, challenge.resumeExpected), false);
+  });
+
+  it("rejects a refusal even though completed assistant text exists", () => {
+    const challenge = makeChallenge();
+    const parsed = parse("challenge-refusal.jsonl", [
+      header,
+      user(challenge.prompt),
+      assistant({ text: "I cannot reply with that token." }),
+    ]);
+    // The old non-empty-text reading would pass this turn; the challenge must not.
+    assert.deepEqual(parsed.completedAssistantModels, [EXPECTED]);
+    assert.equal(matchesChallenge(parsed, EXPECTED, challenge.expected), false);
+    assert.equal(matchesChallenge(parsed, EXPECTED, "OK"), false);
+  });
+
+  it("rejects the exact text when the last turn ran on the wrong model", () => {
+    const challenge = makeChallenge();
+    const wrongRoute = parse("challenge-wrong-model.jsonl", [
+      header,
+      assistant({ provider: "other", model: "some-model", text: challenge.expected }),
+    ]);
+    assert.equal(matchesChallenge(wrongRoute, EXPECTED, challenge.expected), false);
+    assert.equal(matchesChallenge(wrongRoute, "other/some-model", challenge.expected), true);
+
+    const composed = parse("challenge-provider-model.jsonl", [
+      header,
+      assistant({ provider: "openrouter", model: "liquid/lfm", text: challenge.expected }),
+    ]);
+    assert.equal(composed.lastAssistant.model, "openrouter/liquid/lfm");
+    assert.equal(matchesChallenge(composed, "openrouter/liquid/lfm", challenge.expected), true);
+    assert.equal(matchesChallenge(composed, "liquid/lfm", challenge.expected), false);
+  });
+
+  it("rejects truncated, errored, aborted, or stop-less last turns carrying the exact text", () => {
+    const challenge = makeChallenge();
+    const cases = [
+      ["length", "truncated"],
+      ["error", "error"],
+      ["aborted", "aborted"],
+      [undefined, "missing stop reason"],
+    ];
+    for (const [stopReason, label] of cases) {
+      const parsed = parse(`challenge-${label.replaceAll(" ", "-")}.jsonl`, [
+        header,
+        assistant({ stopReason: stopReason ?? null, text: challenge.expected }),
+      ]);
+      assert.equal(matchesChallenge(parsed, EXPECTED, challenge.expected), false, label);
+    }
+  });
+
+  it("judges a retry by its last attempt only", () => {
+    const challenge = makeChallenge();
+    const recovered = parse("challenge-retry-recovered.jsonl", [
+      header,
+      assistant({ stopReason: "length", text: challenge.expected.slice(0, 12) }),
+      assistant({ text: challenge.expected }),
+    ]);
+    assert.equal(matchesChallenge(recovered, EXPECTED, challenge.expected), true);
+
+    const spoiled = parse("challenge-retry-spoiled.jsonl", [
+      header,
+      assistant({ text: challenge.expected }),
+      assistant({ stopReason: "error", text: challenge.expected }),
+    ]);
+    assert.equal(
+      matchesChallenge(spoiled, EXPECTED, challenge.expected),
+      false,
+      "an earlier success does not rescue a failed final attempt",
+    );
+  });
+
+  it("ignores malformed transcript lines but not a trailing malformed assistant entry", () => {
+    const challenge = makeChallenge();
+    const file = path.join(dir, "challenge-malformed-lines.jsonl");
+    fs.writeFileSync(
+      file,
+      [
+        JSON.stringify(header),
+        "{not json",
+        JSON.stringify(user(challenge.prompt)),
+        JSON.stringify(assistant({ text: challenge.expected })),
+        "",
+      ].join("\n"),
+    );
+    assert.equal(matchesChallenge(readTranscript(file), EXPECTED, challenge.expected), true);
+
+    const poisoned = parse("challenge-malformed-last.jsonl", [
+      header,
+      assistant({ text: challenge.expected }),
+      { type: "message", message: { role: "assistant" } },
+    ]);
+    assert.equal(matchesChallenge(poisoned, EXPECTED, challenge.expected), false);
+  });
 });

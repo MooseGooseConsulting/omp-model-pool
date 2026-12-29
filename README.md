@@ -108,11 +108,15 @@ One pull request is one release. There is no separate release pull request.
    lock and changelogs. If the bump bot pushes a correction, its new head
    needs its own checks. Standalone machines using `marketplace.autoUpdate auto`
    can pick up a version increase on `main` before a GitHub tag exists.
-4. **After CI passes on `main`, the Release workflow tags each new version**
-   at the merge that introduced it and publishes a GitHub release with its
-   changelog section, for example `omp-skill-hints-v0.4.0`. A version that
-   `main` moved past before its CI finished is tagged too. Nothing is
-   published to npm.
+4. **The Release workflow checks each version's introducing merge**, not
+   just today's tip. The latest full CI run on that exact `main` SHA must pass
+   both platforms, Live provider acceptance and Langfuse acceptance in the
+   same attempt. A skip, partial rerun or newer green commit cannot substitute.
+   Offline dispatches don't count. Use **Re-run all jobs** on the latest
+   full main run for that revision after an outage. Release
+   can backfill an earlier version with its own proof. It tags the merge
+   (e.g. `omp-skill-hints-v0.4.0`) and publishes its changelog on GitHub,
+   not npm. This gates release records, not marketplace access to `main`.
 
 Two open pull requests that change the same package both bump from the same
 version and conflict in its `CHANGELOG.md`. After the first merges, rebase the
@@ -143,6 +147,10 @@ Run `/model-pool edit cheap-coders` and add the models you want to rotate throug
 When upgrading, explicitly assign any pool you used to apply by role name. See the [model-pool guide](packages/model-pool/README.md) for configuration, rotation, fallback and migration details.
 
 ## What CI proves
+
+GitHub requires `build-test (ubuntu-latest)`, `build-test (windows-latest)`
+and `verify-versions` before merging to `main`. These checks require no
+inference credentials. They cannot establish provider availability or quality.
 
 Linux and Windows compile the TypeScript packages and run the Node tests
 and host scenarios below. Coverage upload is reporting, not a quality threshold.
@@ -189,34 +197,44 @@ These checks use transcripts, HTTP captures, stored configuration and tool resul
   default Bash command mounting;
 - the rules plugin installs from the marketplace into a temporary profile,
   loads its prompt rules and calls the native judge for the scripted commit.
-  A later shell command with a message flag produces no rule warning.
+  A later shell command with a message flag produces no rule warning;
+- a fresh profile installs all four plugins from a local marketplace built
+  from tracked sources, then upgrades each to a second synthetic version.
+  The suite checks installed versions and bytes, rendered rules, preserved
+  pool state and the next model served without a source extension override.
+  It doesn't test GitHub cloning, automatic rollout or fleet configuration.
 
 CI downloads the latest upstream Linux x64 and Windows x64 OMP binaries and
 checks each against the release's `SHA256SUMS.txt`. It runs the suite on pull
 requests, pushes to `main`, and daily. A failed daily run opens or comments on
 the issue "CI fails on the latest OMP". Release publishing waits for passing CI.
 
-## Live gateway smoke test
+## Live provider acceptance
 
 ```bash
 OMP_LIVE_KILO_ANONYMOUS=1 OMP_LIVE_REQUIRE_INFERENCE=1 npm run test:live
 ```
 
-The **Live provider smoke** job runs in daily CI on `main`. To include it in
-a manual run, check **Also verify real inference** when starting **CI**.
-It runs alongside the Linux and Windows offline jobs.
-Neither PRs nor ordinary dispatches receive the live credential.
+On `main`, pushes and the daily run include **Live provider acceptance**
+and **Langfuse acceptance**. Check **Also verify real inference** for the
+same checks in a manual CI run. Neither PRs nor ordinary dispatches receive
+the inference credential. The anonymous command above checks rotations and
+resume only. To exercise the full provider job locally, also supply the
+restricted key below and set `OMP_LIVE_REQUIRE_OPENROUTER=1`.
 
 Set `OPENROUTER_API_KEY` in the `openrouter-live` GitHub environment, restricted
 to `main`. Use an inference key with a $0 limit including BYOK, never a management
 key. Use a dedicated OpenRouter workspace without BYOK credentials so requests
 cannot be routed to your own upstream provider accounts. The job checks the cap,
 then probes up to six verified free models per provider with a short synthetic
-request. It prefers two models from OpenRouter's account-filtered catalog. If
+request. It prefers two models from OpenRouter's account-filtered catalog,
+reserving one with tools for resume, the function check and the child. If
 only one answers, anonymous Kilo can supply a different model for the first
 turn. OpenRouter must serve a rotation and the resume. No model names are
-pinned in CI. If all approved OpenRouter models disappear, refresh the key's
-allowlist rather than enabling paid routes.
+pinned in CI. Monitor the expiration date printed in the run. If the approved
+models disappear or lack tool support, refresh the workspace guardrail using
+the current free catalog. Rotate the inference secret before expiry; never
+raise the spending limit to get a green run.
 
 - routes must be marked free by the provider's own catalog (`isFree` for Kilo)
   *and* carry all-zero monetary fields. Live catalogs return prices as strings
@@ -226,11 +244,19 @@ allowlist rather than enabling paid routes.
 - locally, export `KILO_API_KEY` or `OPENROUTER_API_KEY` for authenticated runs,
   or use the anonymous Kilo command above. The sandbox never receives these keys;
 - a test-only loopback relay admits only the allowlisted chat path and exact
-  model id, forwards only `messages`, `model`, `stream` and a bounded
-  `max_tokens`, and never retries. The sandbox sees only the verified free rows;
-- two fresh processes rotate `[B, A]` using an explicit pool selector,
-  asserting the assistant turn's recorded model and the durable cursor (`1`
-  then `0`), then an exact `--resume` must not re-rotate.
+  model id. It forwards the messages and model with fixed streaming,
+  temperature and token settings. The relay never retries; OMP itself can.
+- each fresh process must answer a random token exactly, on the correct
+  model, with a successful response and clean stop. Cursors must be `1`
+  then `0`. Resume must append a new suffix to the prior token **without**
+  being given that token again, on the same route, without consuming a slot;
+- the OpenRouter job also requires one structured call to a synthetic function
+  with exact arguments, then the exact nonce generated after the call. This
+  checks the provider protocol directly, not OMP's own tool execution;
+- separately, a scripted parent uses OMP's real `task` tool. The first child
+  route returns a controlled HTTP 400. The linked child must recover via
+  OpenRouter, answer exactly and deliver the result, consuming one pool slot.
+  This does not test autonomous delegation or a real provider outage.
 
 With `OMP_LIVE_REQUIRE_INFERENCE=1`, both rotations and the resume must
 complete against the selected real models. An unavailable catalog, a rate
@@ -241,6 +267,30 @@ is green. Local runs without strict mode report provider unavailability as a ski
 order instead of discovering models. A third selector at the front is also
 accepted for existing configurations. Every selector is verified, and malformed
 or proven-unfree selections fail instead of silently choosing another route.
+
+## Skill-hints: scoring and quality are separate
+
+**Langfuse acceptance** starts an ephemeral self-hosted project on a Linux
+runner. Run `bash test/live/langfuse-stack.sh` after building with `OMP_BIN`
+set, on a disposable Linux machine with Docker Compose. It uses generated
+credentials and synthetic prompts. A scripted judge makes the outcome known;
+the OMP exporter and score writer are real. The test reads the matching
+trace, judgment observation and unread `hint_followed=0` score back from
+Langfuse. A full-payload control must contain the prompt marker, and the
+disabled case must omit it. This isn't a check of a production deployment,
+retention, or all score types.
+
+**Native judge quality** is a separate opt-in measurement: provide
+`CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_WORKERS_AI_API_TOKEN` to
+`npm run test:judge`. It sends only the [24 fixed synthetic cases](test/live/judge-cases.mjs)
+and six descriptions to Workers AI `clef-flash`, using the shipped question,
+picker and default thresholds. It reports mismatches and latency percentiles.
+It fails on any service or answer-format error, precision below 80%, recall
+below two thirds or more than two false alarms on the twelve negatives.
+These are regression floors on a balanced sample, not field estimates.
+This uses the account's inference allowance; no shared Cloudflare token is
+installed in Actions. It doesn't run OMP's catalog selection or replace the
+[evaluation on real prompts](docs/skill-hints/evaluation.md).
 
 ## API (tests / hosts)
 
