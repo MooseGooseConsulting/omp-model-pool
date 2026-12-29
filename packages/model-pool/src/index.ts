@@ -43,6 +43,7 @@ import {
   readOmpAgentConfig,
   thinkingChoicesForModel,
 } from "./catalog.js";
+import type { EditorHost, SlotResult } from "./pool-editor.js";
 
 // ---------------------------------------------------------------------------
 // Minimal structural types (kept local so the extension stays zero-dependency
@@ -82,6 +83,8 @@ interface ExtensionUIContextLike {
   ) => Promise<string | undefined>;
   input?: (title: string, placeholder?: string, dialogOptions?: unknown) => Promise<string | undefined>;
   confirm?: (title: string, message: string, dialogOptions?: unknown) => Promise<boolean>;
+  /** Mounts a view of its own; works only in the terminal UI (`ctx.mode === "tui"`). */
+  custom?: unknown;
 }
 
 /** Options accepted by `pi.registerCommand`. */
@@ -316,6 +319,8 @@ interface ExtensionContextLike {
   ui?: ExtensionUIContextLike;
   /** False when the host has no interactive UI (print/RPC mode). */
   hasUI?: boolean;
+  /** How OMP is running; views of our own exist only in `"tui"`. */
+  mode?: unknown;
   /** True while the agent is idle (not streaming). */
   isIdle?: () => boolean;
   /**
@@ -420,6 +425,8 @@ interface ExtensionApiLike {
     error?: (...args: unknown[]) => void;
     debug?: (...args: unknown[]) => void;
   };
+  /** OMP's own exports; `settings` is the live settings store. */
+  pi?: { settings?: unknown };
   [key: string]: unknown;
 }
 
@@ -3552,6 +3559,65 @@ async function pickSlot(ctx: ExtensionContextLike, title: string, pool: string[]
   return pickLabeled(ctx, title, items);
 }
 
+/** One pool entry split into the parts an editor changes. */
+interface SlotParts {
+  base: string;
+  route?: string;
+  level?: string;
+  fast: boolean;
+  /** The model it reaches, or `{}` when it resolves to none. */
+  model: ModelLike;
+}
+
+function describeSlotParts(models: ModelsQuery | undefined, slot: string): SlotParts {
+  const { base: plainSlot, fast } = splitSpeed(slot, models);
+  const resolve = (selector: string): ModelLike | undefined => {
+    try {
+      return models?.resolve(selector) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const slotModel = resolve(plainSlot);
+  const isLiteralId = slotModel !== undefined && namesModelLiterally(plainSlot, slotModel);
+  // A slot like `p/b:hi` that resolves to a literal `p/b:high` row carries
+  // no effort: edit it against the literal id, so `low` saves `p/b:high:low`.
+  const absorbed =
+    !isLiteralId &&
+    slotModel !== undefined &&
+    !plainSlot.includes("@") &&
+    suffixBelongsToLiteralId(models, plainSlot, slotModel);
+  const parts = absorbed ? { base: modelIdentity(slotModel) } : parseSlotEffort(plainSlot, isLiteralId);
+  return { ...parts, fast, model: slotModel ?? resolve(parts.base) ?? {} };
+}
+
+function joinSlotParts(parts: Omit<SlotParts, "model">): string {
+  return `${formatSlotWithEffort(parts.base, parts.level, parts.route)}${parts.fast ? FAST_SUFFIX : ""}`;
+}
+
+/**
+ * Why an edited entry must not be saved: the live registry no longer lists it,
+ * or it reaches another model because a registered id ends in the new suffix
+ * (`p/b` + `high` where a model is named `p/b:high`).
+ */
+function slotProblem(
+  models: ModelsQuery | undefined,
+  slot: string,
+  expectedId: string,
+): { kind: "unauthenticated" } | { kind: "collision"; resolvedId: string } | undefined {
+  if (filterAvailable([slot], models).eligible[0] !== true) return { kind: "unauthenticated" };
+  let resolvedId = "";
+  try {
+    const resolved = resolveSlot(models, slot);
+    resolvedId = resolved === undefined || resolved === null ? "" : modelIdentity(resolved);
+  } catch {
+    resolvedId = "";
+  }
+  return expectedId.length > 0 && resolvedId.length > 0 && resolvedId !== expectedId
+    ? { kind: "collision", resolvedId }
+    : undefined;
+}
+
 /** One-line description of the active configuration source, safe to display. */
 function describeSource(): string {
   const mode = editMode();
@@ -3674,6 +3740,126 @@ async function runModelPicker(pi: ExtensionApiLike, ctx: ExtensionContextLike): 
   }
 }
 
+/** Index the pool's next pick starts on, read without moving the cursor. */
+function nextPickIndex(name: string, pool: string[], models: ModelsQuery | undefined): number | undefined {
+  let cursor = counters[name] ?? 0;
+  if (activeConfig.persistCounters) {
+    try {
+      cursor = readPersistedCounters(activeConfig.stateFile).counters[name] ?? cursor;
+    } catch {
+      // An unreadable state file leaves the in-memory cursor, which picks fall back to as well.
+    }
+  }
+  return findEligibleIndex(pool.length, filterAvailable(pool, models).eligible, cursor);
+}
+
+/** Pools and models for the full-screen editor, through the same checks and saves as the dialogs. */
+function editorHost(pi: ExtensionApiLike, ctx: ExtensionContextLike): Omit<EditorHost, "match" | "usedBy" | "roles" | "setRole"> {
+  const checked = (slot: string, model: ModelLike): SlotResult => {
+    const problem = slotProblem(ctx.models, slot, modelIdentity(model));
+    if (problem === undefined) return { ok: true, slot };
+    return {
+      ok: false,
+      error: problem.kind === "unauthenticated"
+        ? `${slot} is not signed in, so it was not saved`
+        : `${slot} would reach ${problem.resolvedId} instead, so it was not saved`,
+    };
+  };
+  const editable = (slot: string, change: (parts: SlotParts) => SlotResult): SlotResult =>
+    slot.includes(",") ? { ok: false, error: "this entry is a fallback list; change it with /model-pool set" } : change(describeSlotParts(ctx.models, slot));
+  const withLevel = (parts: SlotParts, level: string | undefined): string => {
+    const { level: _previous, model: _model, ...rest } = parts;
+    return joinSlotParts(level === undefined ? rest : { ...rest, level });
+  };
+  // The list stays put while the screen is open; every save re-checks the live registry.
+  const listed = readAuthenticatedModels(ctx)?.filter((model) => model.provider !== POOL_PROVIDER) ?? [];
+  const choices = curateModels(ctx, listed, "default").models.map((model) => {
+    const levels = thinkingChoicesForModel(model);
+    return {
+      id: modelIdentity(model),
+      ...(typeof model.name === "string" ? { name: model.name } : {}),
+      ...(levels === undefined ? {} : { levels }),
+    };
+  });
+  return {
+    pools: getPools,
+    revision: getConfigRevision,
+    async save(name, slots, revision) {
+      const outcome = await savePoolEdit(name, slots, revision);
+      if (!outcome.ok) return { ok: false, error: outcome.error.replace("; reopen the editor", "; this is the current list, try again") };
+      syncPoolProvider(pi, ctx.models);
+      return { ok: true };
+    },
+    poolName(text) {
+      const name = normalizePoolName(text);
+      return POOL_NAME_PATTERN.test(name) ? name : undefined;
+    },
+    describe(slot) {
+      if (slot.includes(",")) return { model: slot, fast: false, fastTier: false };
+      const { base, route, level, fast, model } = describeSlotParts(ctx.models, slot);
+      const levels = thinkingChoicesForModel(model);
+      const available = filterAvailable([slot], ctx.models);
+      const problem = !available.registryReadable
+        ? "OMP's model list is unavailable"
+        : available.eligible[0] === true ? undefined : modelIdentity(model).length > 0 ? "not signed in" : "no such model";
+      return {
+        model: `${modelIdentity(model) || base}${route === undefined ? "" : `@${route}`}`,
+        fast,
+        fastTier: fastFamily(modelIdentity(model)) !== undefined,
+        ...(level === undefined ? {} : { level }),
+        ...(levels === undefined || modelIdentity(model).length === 0 ? {} : { levels }),
+        ...(problem === undefined ? {} : { problem }),
+      };
+    },
+    build: (id, level, fast) => {
+      const model = listed.find((row) => modelIdentity(row) === id) ?? {};
+      return checked(joinSlotParts({ base: id, fast, ...(level === undefined ? {} : { level }) }), model);
+    },
+    setLevel: (slot, level) => editable(slot, (parts) => checked(withLevel(parts, level), parts.model)),
+    setFast: (slot, fast) =>
+      editable(slot, (parts) =>
+        fast && fastFamily(modelIdentity(parts.model)) === undefined
+          ? { ok: false, error: `${modelIdentity(parts.model) || slot} has no Fast tier; OMP offers it for OpenAI and Anthropic models` }
+          : checked(joinSlotParts({ ...parts, fast }), parts.model),
+      ),
+    next: (name) => nextPickIndex(name, getPools()[name] ?? [], ctx.models),
+    models: () => choices,
+  };
+}
+
+/** Can this session show a screen of its own, rather than only OMP's dialogs? */
+function canShowScreen(ctx: ExtensionContextLike): boolean {
+  return ctx.mode === "tui" && isMainAgent(ctx) && typeof ctx.ui?.custom === "function";
+}
+
+/**
+ * Open the full-screen editor. Returns false when this OMP cannot load it, so
+ * the caller can fall back to the dialogs.
+ */
+async function runPoolScreen(pi: ExtensionApiLike, ctx: ExtensionContextLike, startPool: string): Promise<boolean> {
+  let view: typeof import("./pool-editor-view.js");
+  try {
+    view = await import("./pool-editor-view.js");
+  } catch (err) {
+    safeLog(pi, "warn", `[model-pool] the pool screen did not load; using dialogs: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+  try {
+    const runtimeOnly = editMode() === "runtime-only";
+    await view.openPoolEditor({
+      ui: ctx.ui as unknown as Parameters<typeof view.openPoolEditor>[0]["ui"],
+      settings: pi.pi?.settings as Parameters<typeof view.openPoolEditor>[0]["settings"],
+      cwd: ctx.cwd ?? process.cwd(),
+      host: editorHost(pi, ctx),
+      ...(runtimeOnly ? { note: "changes last until OMP exits: the pools come from the environment" } : {}),
+      ...(startPool.length === 0 ? {} : { startPool }),
+    });
+  } catch (err) {
+    emit(pi, ctx, `the pool screen stopped: ${err instanceof Error ? err.message : String(err)}`, "error");
+  }
+  return true;
+}
+
 /** `/model-pool edit [pool]`: add, remove, reorder or delete pools. */
 async function runPoolEditor(pi: ExtensionApiLike, ctx: ExtensionContextLike, initialPool?: string): Promise<void> {
   if (!isMainAgent(ctx)) {
@@ -3693,6 +3879,7 @@ async function runPoolEditor(pi: ExtensionApiLike, ctx: ExtensionContextLike, in
     return;
   }
   let name = normalizePoolName(initialPool ?? "");
+  if (canShowScreen(ctx) && (await runPoolScreen(pi, ctx, name))) return;
   let announced = "";
 
   for (;;) {
@@ -3780,26 +3967,14 @@ async function runPoolEditor(pi: ExtensionApiLike, ctx: ExtensionContextLike, in
       if (level === undefined) continue;
       // Never strip a literal `:suffix` from `chosenId` (e.g. `p/b:high` with Default).
       const chosen = formatSlotWithEffort(chosenId, level.level);
-      // The dialog may outlive the snapshot: re-resolve against the live registry
-      // so a model that lost authentication while the picker was open is not
-      // saved and then reported as added.
-      if (filterAvailable([chosen], ctx.models).eligible[0] !== true) {
-        notifyUser(ctx, `model-pool: ${chosen} is no longer authenticated; not added to pool/${name}`, "warning");
-        continue;
-      }
-      // Guard against reverse collision: e.g. picking `p/b` + `high` -> `p/b:high`
-      // when another registered row has literal id `p/b:high`.
-      let resolvedAfter: ModelLike | undefined;
-      try {
-        resolvedAfter = ctx.models?.resolve(chosen);
-      } catch {
-        resolvedAfter = undefined;
-      }
-      const resolvedId = resolvedAfter === undefined || resolvedAfter === null ? "" : modelIdentity(resolvedAfter);
-      if (resolvedId.length > 0 && resolvedId !== chosenId) {
+      // The dialog may outlive the snapshot, so check against the live registry.
+      const problem = slotProblem(ctx.models, chosen, chosenId);
+      if (problem !== undefined) {
         notifyUser(
           ctx,
-          `model-pool: ${chosen} resolves to ${resolvedId} instead of ${chosenId}; not added to pool/${name}`,
+          problem.kind === "unauthenticated"
+            ? `model-pool: ${chosen} is no longer authenticated; not added to pool/${name}`
+            : `model-pool: ${chosen} resolves to ${problem.resolvedId} instead of ${chosenId}; not added to pool/${name}`,
           "warning",
         );
         continue;
@@ -3860,67 +4035,31 @@ async function runPoolEditor(pi: ExtensionApiLike, ctx: ExtensionContextLike, in
         notifyUser(ctx, "model-pool: that slot is a fallback list; edit it with /model-pool set", "warning");
         continue;
       }
-      const { base: plainSlot, fast } = splitSpeed(slot, ctx.models);
-      let slotModel: ModelLike | undefined;
-      try {
-        slotModel = ctx.models?.resolve(plainSlot);
-      } catch {
-        slotModel = undefined;
-      }
-      const isLiteralId = slotModel !== undefined && slotModel !== null && namesModelLiterally(plainSlot, slotModel);
-      // A slot like `p/b:hi` that resolves to a literal `p/b:high` row carries
-      // no effort: edit it against the literal id, so `low` saves `p/b:high:low`.
-      const absorbed =
-        !isLiteralId &&
-        slotModel !== undefined &&
-        slotModel !== null &&
-        !plainSlot.includes("@") &&
-        suffixBelongsToLiteralId(ctx.models, plainSlot, slotModel);
-      const parsedSlot = absorbed
-        ? { base: modelIdentity(slotModel as ModelLike) }
-        : parseSlotEffort(plainSlot, isLiteralId);
-      const { base, route, level: currentLevel } = parsedSlot as { base: string; route?: string; level?: string };
-      let model: ModelLike = slotModel ?? {};
-      if (slotModel === undefined || slotModel === null) {
-        try {
-          model = ctx.models?.resolve(base) ?? {};
-        } catch {
-          model = {};
-        }
-      }
+      const parts = describeSlotParts(ctx.models, slot);
+      const { base, model, level: currentLevel } = parts;
       if (thinkingChoicesForModel(model) === undefined) {
         notifyUser(ctx, `model-pool: ${base} does not support configurable thinking levels`, "warning");
         continue;
       }
       const level = await chooseThinkingLevel(ctx, model, `Thinking level for ${base}`, currentLevel, true);
       if (level === undefined) continue;
-      const updated = `${formatSlotWithEffort(base, level.level, route)}${fast ? FAST_SUFFIX : ""}`;
+      const { level: _previous, ...rest } = parts;
+      const updated = joinSlotParts(level.level === undefined ? rest : { ...rest, level: level.level });
       if (updated === slot) {
         notifyUser(ctx, `model-pool: slot ${index + 1} is already ${slot}`, "info");
         continue;
       }
-      if (filterAvailable([updated], ctx.models).eligible[0] !== true) {
-        notifyUser(ctx, `model-pool: ${updated} is not authenticated; slot ${index + 1} was not changed`, "warning");
-        continue;
-      }
       const targetId = modelIdentity(model);
-      if (targetId.length > 0) {
-        let resolvedUpdated: ModelLike | undefined;
-        try {
-          resolvedUpdated = resolveSlot(ctx.models, updated);
-        } catch {
-          resolvedUpdated = undefined;
-        }
-        const resolvedId =
-          resolvedUpdated === undefined || resolvedUpdated === null ? "" : modelIdentity(resolvedUpdated);
-        if (resolvedId.length > 0 && resolvedId !== targetId) {
-          notifyUser(
-            ctx,
-            `model-pool: ${updated} resolves to ${resolvedId} instead of ${targetId}; slot ${index + 1} was not changed`,
-            "warning",
-          );
-          continue;
-        }
+      const problem = slotProblem(ctx.models, updated, targetId);
+      if (problem !== undefined) {
+        notifyUser(
+          ctx,
+          problem.kind === "unauthenticated"
+            ? `model-pool: ${updated} is not authenticated; slot ${index + 1} was not changed`
+            : `model-pool: ${updated} resolves to ${problem.resolvedId} instead of ${targetId}; slot ${index + 1} was not changed`,
+          "warning",
+        );
+        continue;
       }
       const next = [...pool];
       next[index] = updated;
@@ -4020,14 +4159,14 @@ function runHelp(pi: ExtensionApiLike, ctx: ExtensionContextLike): void {
     ctx,
     [
       "/model-pool — round-robin model pool",
-      "  (no argument)  open the menu",
+      "  (no argument)  open the pool editor",
       "  pick           switch the current main-session model",
       "  edit [pool]    add, remove, reorder or delete pools (auto-saved)",
       "  status         show the active configuration and pools",
       "  doctor         per-entry authentication diagnosis (read-only)",
       "  help           show this help",
       "",
-      "Scripting subcommands (for agents; people use the menu above):",
+      "Scripting subcommands (for agents; people use the editor above):",
       "  add <pool> <selector>          append one model, e.g. add slow openai/gpt-x:high",
       "  set <pool> <selector>...       replace the pool with these models, in order",
       "  remove <pool> <slot>           remove slot number <slot> (1-based)",
@@ -4197,6 +4336,10 @@ async function runScriptedEdit(
 async function runMenu(pi: ExtensionApiLike, ctx: ExtensionContextLike): Promise<void> {
   if (!hasInteractiveUI(ctx)) {
     runHelp(pi, ctx);
+    return;
+  }
+  if (canShowScreen(ctx)) {
+    await runPoolEditor(pi, ctx);
     return;
   }
   const picked = await pickLabeled(ctx, "Model pool", [
