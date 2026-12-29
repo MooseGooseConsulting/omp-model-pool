@@ -2,5 +2,16 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "local>MooseGooseConsulting/renovate-config"
+  ],
+  "prHeader": "In this repository, TypeScript minor and patch updates qualify for auto-merge after checks pass. See Configuration below for this PR's effective policy.",
+  "packageRules": [
+    {
+      "description": "Allow TypeScript minor and patch updates in this repository to auto-merge after checks pass.",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["typescript"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true,
+      "rebaseWhen": "auto"
+    }
   ]
 }
