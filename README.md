@@ -1,19 +1,21 @@
 # omp-model-pool
 
 This workspace contains three [oh-my-pi](https://github.com/can1357/oh-my-pi)
-extension packages, and is also an OMP plugin marketplace that installs them:
+extension packages and a package of shared rules, and is also an OMP plugin
+marketplace that installs them:
 
 | Package | Plugin | What it does |
 |---|---|---|
 | [`packages/model-pool`](packages/model-pool) | `model-pool` | Create a named model pool and select it in OMP or assign it to a role. |
 | [`packages/skill-hints`](packages/skill-hints) | `skill-hints` | Suggest relevant skills for a prompt without loading them. |
 | [`packages/search-guard`](packages/search-guard) | `search-guard` | Teach agents to write semantic queries for Exa, Firecrawl and Tavily search. |
+| [`packages/rules`](packages/rules) | `rules` | Shared rules: reply formatting, commit messages that say why, and looking at the desktop before guessing. |
 
 ## Install
 
 ### Managed installations
 
-On a machine with `~/.agentic-configuration/enrolled`, [agentic-configuration](https://github.com/MooseGooseConsulting/agentic-configuration) owns the marketplace revision and all three plugin versions. Change the pins in its `fleet.json` and test them together. Run `agentcfg pull --check` to preview the approved pins and `agentcfg pull` to apply them. The installation and auto-update commands below are for standalone hosts.
+On a machine with `~/.agentic-configuration/enrolled`, [agentic-configuration](https://github.com/MooseGooseConsulting/agentic-configuration) owns the marketplace revision and the fleet's plugin versions. Change the pins in its `fleet.json` and test them together. Run `agentcfg pull --check` to preview the approved pins and `agentcfg pull` to apply them. Keep using the current fleet-managed rules until the fleet [migrates them to the rules plugin](packages/rules/README.md#install). The installation and auto-update commands below are for standalone hosts.
 
 ### Standalone installation
 
@@ -24,8 +26,12 @@ feature branch checked out on your machine never runs in your sessions.
 ```bash
 gh auth setup-git   # once, so git can read the private repository
 omp plugin marketplace add MooseGooseConsulting/omp-model-pool
-omp plugin install model-pool@omp-model-pool skill-hints@omp-model-pool search-guard@omp-model-pool
+omp plugin install model-pool@omp-model-pool skill-hints@omp-model-pool search-guard@omp-model-pool rules@omp-model-pool
 ```
+
+If you already use loose copies of the OMP rules, follow the
+[one-time migration](packages/rules/README.md#migrate-existing-rules) after
+installing the rules plugin.
 
 #### Update
 
