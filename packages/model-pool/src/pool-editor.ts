@@ -346,7 +346,7 @@ export class PoolEditor {
       return;
     }
     if (key.id === "backspace") {
-      this.mode = { ...mode, query: mode.query.slice(0, -1), at: 0 };
+      if (mode.query.length > 0) this.mode = { ...mode, query: mode.query.slice(0, -1), at: 0 };
       return;
     }
     if (key.id !== "enter") return this.#type(key.text);
@@ -356,6 +356,10 @@ export class PoolEditor {
     const fast = old !== undefined && this.#host.describe(old).fast && this.#host.describe(model.id).fastTier;
     const built = this.#host.build(model.id, offeredLevel(model.levels, mode.level), fast);
     if (!built.ok) return this.#say(built.error, "warning");
+    if (built.slot === old) {
+      this.mode = { kind: "list" };
+      return this.#say(`${model.id} is already there`, "muted");
+    }
     const next = [...slots];
     next.splice(mode.index, mode.swap ? 1 : 0, built.slot);
     const what = old === undefined ? `added ${model.id}` : `swapped ${this.#host.describe(old).model} for ${model.id}`;
@@ -481,12 +485,13 @@ export class PoolEditor {
     const before = this.#host.pools()[pool];
     const previous = before === undefined ? null : [...before];
     const outcome = await this.#host.save(pool, slots, this.#revision);
-    this.#revision = this.#host.revision();
     if (!outcome.ok) {
-      this.#clamp();
+      // A refused save may have loaded someone else's list, where an open swap's index means another model.
+      this.#follow();
       this.#say(outcome.error, "error");
       return false;
     }
+    this.#revision = this.#host.revision();
     // Merge only onto a step nobody else has changed the pool since, or undo would take their change with it.
     const last = this.#undo.at(-1)?.merge;
     const merged = tag !== undefined && last?.tag === tag && same(last.after, previous);

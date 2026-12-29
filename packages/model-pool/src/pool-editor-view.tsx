@@ -8,7 +8,7 @@ import { getKnownRoleIds, getRoleInfo } from "@oh-my-pi/pi-coding-agent/config/m
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { discoverAgents } from "@oh-my-pi/pi-coding-agent/task/discovery";
 import { fuzzyFilter } from "@oh-my-pi/pi-coding-agent/utils/fuzzy";
-import { type EditorHost, type EditorKey, type ModelChoice, offeredLevel, PoolEditor, type Row } from "./pool-editor.js";
+import { type EditorHost, type EditorKey, type ModelChoice, offeredLevel, PoolEditor, type Row, type SlotInfo } from "./pool-editor.js";
 
 /** The OMP settings store (`pi.pi.settings`), as far as roles need it. */
 export interface RoleSettings {
@@ -98,7 +98,12 @@ function around(lines: Line[], at: number, height: number): Line[] {
   return lines.slice(start, start + height);
 }
 
-function modelSpans(model: string, width: number, on: boolean): Line {
+/** Width of the model column: the longest name, cut so `rest` columns stay free for what follows it. */
+const modelWidth = (models: string[], columns: number, rest: number): number =>
+  Math.max(12, Math.min(columns - rest, Math.max(24, ...models.map((model) => model.length))));
+
+function modelSpans(name: string, width: number, on: boolean): Line {
+  const model = name.length > width ? `${name.slice(0, width - 1)}…` : name;
   const slash = model.indexOf("/") + 1;
   return [{ t: model.slice(0, slash), s: "dim" }, { t: pad(model.slice(slash), width - slash), ...(on ? { s: "strong" } : {}) }];
 }
@@ -107,10 +112,23 @@ function levelSpan(level: string | undefined, adjustable: boolean): Span {
   return { t: pad(level ?? (adjustable ? "default" : "–"), 9), s: level === undefined ? "dim" : "accent" };
 }
 
-function listLines(editor: PoolEditor, host: EditorHost): { lines: Line[]; at: number } {
+/** What follows an entry's level: its speed, and why it cannot be used or that it is next. */
+function markers(info: SlotInfo, next: boolean): Line {
+  return [
+    ...(info.fast ? [{ t: "fast ", s: "accent" }] : []),
+    ...(info.problem !== undefined ? [{ t: info.problem, s: "error" }] : []),
+    ...(next ? [{ t: "next", s: "success" }] : []),
+  ];
+}
+
+function listLines(editor: PoolEditor, host: EditorHost, columns: number): { lines: Line[]; at: number } {
   const rows = editor.rows();
   const all = Object.entries(host.pools());
-  const width = Math.max(24, ...all.flatMap(([, slots]) => slots.map((slot) => host.describe(slot).model.length)));
+  const infos = all.flatMap(([, slots]) => slots.map((slot) => host.describe(slot)));
+  // Any usable entry can become the next one.
+  const longest = Math.max(0, ...infos.map((info) => markers(info, info.problem === undefined).reduce((sum, { t }) => sum + t.length, 0)));
+  // Pointer, position, the space after the name, and the level.
+  const width = modelWidth(infos.map((info) => info.model), columns, 2 + 3 + 1 + 10 + longest);
   const nameWidth = Math.max(12, ...all.map(([pool]) => pool.length));
   const lines: Line[] = [];
   let at = 0;
@@ -136,21 +154,19 @@ function listLines(editor: PoolEditor, host: EditorHost): { lines: Line[]; at: n
         { t: lifted ? " ↕ " : `${String(row.index + 1).padStart(2)} `, s: lifted ? "accent" : "dim" },
         ...modelSpans(info.model, width, on),
         levelSpan(info.level, info.levels !== undefined),
-        ...(info.fast ? [{ t: "fast ", s: "accent" }] : []),
-        ...(info.problem !== undefined ? [{ t: info.problem, s: "error" }] : []),
-        ...(host.next(row.pool) === row.index && editor.mode.kind !== "move" ? [{ t: "next", s: "success" }] : []),
+        ...markers(info, host.next(row.pool) === row.index && editor.mode.kind !== "move"),
       ]);
     }
   }
   return { lines, at };
 }
 
-function body(editor: PoolEditor, host: EditorHost): { title: string; lines: Line[]; at: number } {
+function body(editor: PoolEditor, host: EditorHost, columns: number): { title: string; lines: Line[]; at: number } {
   const mode = editor.mode;
   switch (mode.kind) {
     case "search": {
       const found = editor.found();
-      const width = Math.max(24, ...found.map((model) => model.id.length));
+      const width = modelWidth(found.map((model) => model.id), columns, 2 + 1 + 10 + "current".length);
       const old = mode.swap ? host.describe(host.pools()[mode.pool]?.[mode.index] ?? "").model : undefined;
       const lines = found.map((model, index): Line => {
         const on = index === mode.at;
@@ -183,13 +199,13 @@ function body(editor: PoolEditor, host: EditorHost): { title: string; lines: Lin
     case "name":
       return { title: "New pool", lines: [[{ t: "  Name: " }, { t: mode.text, s: "strong" }, { t: "▏", s: "accent" }]], at: 0 };
     default:
-      return { title: "Model pools", ...listLines(editor, host) };
+      return { title: "Model pools", ...listLines(editor, host, columns) };
   }
 }
 
-/** Every line of the screen, top to bottom, for a terminal `rows` high. */
-function screen(editor: PoolEditor, host: EditorHost, rows: number, note: string | undefined): Line[] {
-  const { title, lines, at } = body(editor, host);
+/** Every line of the screen, top to bottom, for a terminal of this size. */
+function screen(editor: PoolEditor, host: EditorHost, { rows, columns }: { rows: number; columns: number }, note: string | undefined): Line[] {
+  const { title, lines, at } = body(editor, host, columns);
   const mode = editor.mode;
   const head: Line[] = [[{ t: title, s: "accent strong" }, ...(note === undefined ? [] : [{ t: `  ${note}`, s: "warning" }])]];
   if (mode.kind === "search") head.push([{ t: "Search: ", s: "muted" }, { t: mode.query }, { t: "▏", s: "accent" }]);
@@ -234,7 +250,7 @@ export async function openPoolEditor(options: {
         <col onKey={onKey} onPaste={onPaste}>
           {() => {
             drawn();
-            const lines = screen(editor, host, ui.size().rows, options.note);
+            const lines = screen(editor, host, ui.size(), options.note);
             return lines.map((spans, index) => <text spans={spans} wrap={index === lines.length - 1 ? "word" : "none"} />);
           }}
         </col>

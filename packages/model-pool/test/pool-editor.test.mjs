@@ -190,6 +190,21 @@ describe("adding and swapping", () => {
     assert.equal(await swap(`${OPUS}:medium:fast`, WONDER), WONDER);
     assert.equal(await swap(`${OPUS}:high`, WONDER), `${WONDER}:high`);
   });
+
+  it("saves nothing and adds no undo step when a model is swapped for itself", async () => {
+    const { state, editor } = open({ one: [`${OPUS}:medium:fast`, PLAIN] });
+    await press(editor, "enter", "enter");
+    assert.equal(state.saves, 0);
+    assert.ok(!hinted(editor).includes("u"), "there is nothing to undo");
+    assert.equal(editor.mode.kind, "list");
+  });
+
+  it("saves a swap to the same model at another thinking level", async () => {
+    const { state, editor } = open({ one: [`${OPUS}:medium:fast`, PLAIN] });
+    await press(editor, "enter", "right", "enter");
+    assert.deepEqual(state.pools.one, [`${OPUS}:high:fast`, PLAIN]);
+    assert.equal(editor.mode.kind, "list");
+  });
 });
 
 describe("thinking and speed", () => {
@@ -310,6 +325,34 @@ describe("saving", () => {
     assert.equal(racing.editor.status?.tone, "error");
   });
 
+  it("ends a swap whose save is refused because the pools changed", async () => {
+    const { state, editor } = open({ one: [OPUS, ASTRA] });
+    await press(editor, "enter");
+    await type(editor, "wonder");
+    state.race = () => {
+      state.race = undefined;
+      state.outside((pools) => pools.one.reverse());
+    };
+    await press(editor, "enter");
+    assert.deepEqual(editor.status, { text: "stale", tone: "error" });
+    await press(editor, "enter");
+    assert.deepEqual(state.pools.one, [ASTRA, OPUS], "the model now at that place was replaced");
+    assert.equal(state.saves, 1);
+  });
+
+  it("keeps a swap open to retry when its save fails and the pools did not change", async () => {
+    const { state, editor } = open({ one: [OPUS, ASTRA] });
+    await press(editor, "enter");
+    await type(editor, "wonder");
+    const { save } = state.host;
+    state.host.save = async () => ({ ok: false, error: "disk full" });
+    await press(editor, "enter");
+    assert.deepEqual(editor.status, { text: "disk full", tone: "error" });
+    state.host.save = save;
+    await press(editor, "enter");
+    assert.deepEqual(state.pools.one, [WONDER, ASTRA]);
+  });
+
   it("spends the next key on ending a step the outside change interrupted", async () => {
     // Each key would save, open another step or close if it reached the list.
     const steps = [
@@ -365,6 +408,12 @@ describe("search list", () => {
     await press(editor, "escape");
     assert.equal(editor.mode.kind, "list");
     assert.equal(state.saves, 0);
+  });
+
+  it("leaves the highlight where it is on backspace with nothing typed", async () => {
+    const { state, editor } = open({ one: [OPUS] });
+    await press(editor, "a", "down", "down", "backspace", "enter");
+    assert.deepEqual(state.pools.one, [OPUS, WONDER]);
   });
 
   it("uses the thinking level set with left/right on enter", async () => {

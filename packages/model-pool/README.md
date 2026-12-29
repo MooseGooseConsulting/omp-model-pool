@@ -183,7 +183,8 @@ the ones that work on that row.
   `f` turns the Fast tier on or off where OMP has one, and `d` removes it.
 - **On a pool:** `a` adds a model at the end, `r` uses the pool for a role, and
   `d` deletes the pool after asking.
-- **Anywhere:** `u` undoes the last change made in this editor, and Esc closes it.
+- **On any row:** `u` undoes the last change made in this editor, and Esc closes
+  it. While you search, name, move or assign, Esc goes back to the list.
 
 `edit <pool>` opens on that pool, or creates it by choosing its first model.
 Every change is saved as its own transaction when a file is authoritative (see

@@ -16,6 +16,8 @@ const C = "anthropic/claude-c";
 const D = "openai-codex/gpt-d";
 const E = "openai-codex/gpt-e";
 const MISSING = "nowhere/missing";
+// Too long for an 80-column row; all z, so no search typed below matches it.
+const LONG = `anthropic/${"z".repeat(90)}`;
 const UP = "\x1b[A", DOWN = "\x1b[B", RIGHT = "\x1b[C", ENTER = "\r", ESC = "\x1b", SPACE = " ", TAB = "\t", SHIFT_TAB = "\x1b[Z";
 
 const isolated = createIsolatedEnv({
@@ -27,7 +29,7 @@ const isolated = createIsolatedEnv({
 const poolFile = path.join(isolated.agentDir, "model-pool.json");
 const configFile = path.join(isolated.agentDir, "config.yml");
 
-const providers = [A, B, C, D, E].reduce((all, id) => {
+const providers = [A, B, C, D, E, LONG].reduce((all, id) => {
   const [provider, model] = id.split("/");
   (all[provider] ??= []).push(model);
   return all;
@@ -46,7 +48,7 @@ writeFileSync(path.join(isolated.agentDir, "models.yml"), Bun.YAML.stringify({
 writeFileSync(configFile, Bun.YAML.stringify({
   modelRoles: { default: D, slow: `${C}:medium` },
   startup: { showSplash: false, setupWizard: false },
-  enabledModels: ["pool/*", A, B, C, D, E],
+  enabledModels: ["pool/*", A, B, C, D, E, LONG],
 }, null, 2));
 writeFileSync(poolFile, JSON.stringify({
   pools: { team: [`${A}:medium`, `${B}:medium`, `${C}:medium`, `${D}:medium`], spare: [`${B}:low`, MISSING] },
@@ -193,7 +195,15 @@ try {
   await command("/model-pool edit spare");
   await waitFor("the named pool's first model is not highlighted", on(/ 1 openai-codex\/gpt-b\s+low/));
   await press(ESC, "esc did not close the screen", (l) => !shows(l, /^Model pools/));
-  console.log("Pool screen: move, thinking, speed, add, remove, swap, delete, role, undo and stale save PASS");
+
+  // On a narrow terminal a long model id is cut short, not the rest of its row.
+  writeFileSync(poolFile, JSON.stringify({ pools: { ...pools(), long: [`${LONG}:fast`, `nowhere/${"z".repeat(90)}:fast`] } }, null, 2));
+  child.terminal.resize(80, 48);
+  await command("/model-pool edit long");
+  await waitFor("a long model id pushed its row's markers off the screen", (l) =>
+    shows(l, / 1 anthropic\/z+….*\bfast\b.*\bnext\b/) && shows(l, / 2 nowhere\/z+….*\bfast\b.*no such model/));
+  await press(ESC, "esc did not close the screen", (l) => !shows(l, /^Model pools/));
+  console.log("Pool screen: move, thinking, speed, add, remove, swap, delete, role, undo, stale save and narrow terminal PASS");
 } finally {
   child.kill();
   child.terminal.close();
