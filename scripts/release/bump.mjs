@@ -18,6 +18,7 @@
 // was first written on.
 //
 // Usage: node scripts/release/bump.mjs --base <git ref> --title <pr title> [--pr <number>] [--date YYYY-MM-DD]
+//        node scripts/release/bump.mjs --release-notes <version> --changelog <path>
 // Exits 2 when the title is not a conventional commit header.
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -94,6 +95,11 @@ export function changelogSection(changelog, version) {
   return lines.slice(start + 1, end).join("\n").trim();
 }
 
+/** Release notes for one version: its section, or the first-release fallback when it has none. */
+export function releaseNotes(changelog, version) {
+  return changelogSection(changelog, version) || "First release.";
+}
+
 /** Set "version" in package.json text without reformatting the file. */
 export function withVersion(packageJsonText, version) {
   return packageJsonText.replace(/("version"\s*:\s*")[^"]*(")/, `$1${version}$2`);
@@ -134,6 +140,10 @@ function args(argv) {
 
 function main() {
   const opts = args(process.argv.slice(2));
+  if (opts["release-notes"] !== undefined) {
+    process.stdout.write(releaseNotes(readFileSync(opts.changelog, "utf8"), opts["release-notes"]));
+    return;
+  }
   const parsed = parseTitle(opts.title ?? "");
   if (!parsed) {
     console.error(`Pull request title is not a conventional commit header ("type(scope): subject"): ${opts.title}`);

@@ -97,7 +97,7 @@ test("a hint read before the turn ends is scored followed once, and the later fl
   await h.fire("agent_end");
   await h.prompt("thanks");
   await h.fire("session_shutdown");
-  assert.deepEqual(h.posts.map(post => [post.name, post.value]), [["hint_followed", 1]]);
+  assert.deepEqual(h.posts.map(post => [post.id, post.traceId, post.observationId, post.name, post.value, post.dataType, post.comment]), [[`skill-hints:hint_followed:${SPAN.spanId}:pdf`, SPAN.traceId, SPAN.spanId, "hint_followed", 1, "NUMERIC", "loaded:pdf"]]);
 });
 
 test("a retried prompt reuses its judgment, and a read on the retry scores the hint followed, once", async t => {
@@ -117,10 +117,19 @@ test("a retry that reaches its read before any flush scores followed once", asyn
   const h = harness(t);
   await h.prompt(PROMPT);
   await h.read("skill://pdf");
-  await h.prompt(PROMPT);
+  assert.ok((await h.prompt(PROMPT))?.message);
+  assert.equal(h.judged(), 1, "the retry reuses the judgment even after the read, before any flush");
   await h.read("skill://pdf");
   await h.fire("session_shutdown");
-  assert.deepEqual(h.posts.map(post => [post.name, post.value]), [["hint_followed", 1]]);
+  assert.deepEqual(h.posts, [{
+    id: `skill-hints:hint_followed:${SPAN.spanId}:pdf`,
+    traceId: SPAN.traceId,
+    observationId: SPAN.spanId,
+    name: "hint_followed",
+    value: 1,
+    dataType: "NUMERIC",
+    comment: "loaded:pdf",
+  }]);
 });
 
 test("missed_hint is posted once per skill with a stable id", async t => {
@@ -128,7 +137,7 @@ test("missed_hint is posted once per skill with a stable id", async t => {
   await h.prompt(PROMPT);
   await h.read("skill://research");
   await h.read("skill://research");
-  assert.deepEqual(h.scores("missed_hint").map(post => post.id), [`skill-hints:missed_hint:${SPAN.spanId}:research`]);
+  assert.deepEqual(h.scores("missed_hint").map(post => [post.id, post.traceId, post.observationId, post.name, post.value, post.dataType]), [[`skill-hints:missed_hint:${SPAN.spanId}:research`, SPAN.traceId, SPAN.spanId, "missed_hint", 1, "NUMERIC"]]);
   assert.match(h.scores("missed_hint")[0].comment, /^research \(/);
 });
 

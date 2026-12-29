@@ -27,9 +27,15 @@ function byIdentity(rows, identity) {
 
 /** `provider/id` -> `{ provider, id }`, with a settable active model.
  * `exact` maps the selector spellings a case registered to the identity each
- * must resolve to; anything else resolves only as a literal identity. */
-function makeModels(rows, exact = {}) {
-  let current = { provider: "pool", id: "default" };
+ * must resolve to; anything else resolves only as a literal identity.
+ * `startModel` is the session's real initial current model: by default the
+ * published `pool/default` model (the selection that triggers startup
+ * rotation, not a registry row), or a literal `provider/id` / bare id. */
+function makeModels(rows, exact = {}, startModel) {
+  let current =
+    startModel === undefined || (typeof startModel === "string" && startModel.trim().toLowerCase().startsWith("pool/"))
+      ? { provider: "pool", id: startModel === undefined ? "default" : startModel.trim().slice("pool/".length) }
+      : byIdentity(rows, startModel);
   const resolveRow = (identity) => {
     const hit = byIdentity(rows, identity);
     return hit === undefined ? undefined : { ...hit };
@@ -109,7 +115,7 @@ async function rotate(slots, options = {}) {
       : {}),
   });
   const rows = options.rows;
-  const models = makeModels(rows, options.exact);
+  const models = makeModels(rows, options.exact, options.startModel);
   // A real host reports the model it just accepted. Without this the
   // extension correctly sees a mismatch, so nothing would be consumed and no
   // effort request would be attempted — every case would pass vacuously.
@@ -122,8 +128,9 @@ async function rotate(slots, options = {}) {
     return applied;
   };
   const ctx = freshMainCtx(models, harness.notified);
+  const initialCurrent = models.current();
   await harness.handlers.session_start({ type: "session_start" }, ctx);
-  return { ...harness, cursor: mod.getCounters().default ?? 0, logs: harness.logs };
+  return { ...harness, cursor: mod.getCounters().default ?? 0, logs: harness.logs, initialCurrent };
 }
 
 /** Effort/thinking warnings only: an unrelated registration warning must never
@@ -226,19 +233,36 @@ describe("effort: call order and accepted spellings", () => {
   it("applies an effort appended to a literal id that already ends in that level", async () => {
     // `p/b:high:high` names the literal `b:high` row (base `p/b:high`) and asks
     // for `high` on top of it; only the bare `p/b:high` spelling is literal.
-    const literalRows = [{ provider: "p", id: "b:high" }];
-    const { calls } = await rotate(["p/b:high:high"], {
+    // The session starts on the selected pool model — the real condition that
+    // triggers rotation — not on the literal row itself.
+    const literalRows = [
+      { provider: "p", id: "b:high" },
+      { provider: "p", id: "a" },
+    ];
+    const { calls, cursor, logs, initialCurrent } = await rotate(["p/b:high:high", "p/a"], {
       rows: literalRows,
-      startModel: "p/b:high",
+      startModel: "pool/default",
       exact: { "p/b:high:high": "p/b:high" },
     });
+    assert.deepEqual(initialCurrent, { provider: "pool", id: "default" }, "rotation starts from the selected pool model");
     assert.deepEqual(calls, ["setModel:p/b:high", "setThinkingLevel:high"]);
+    assert.equal(cursor, 1, "the accepted literal slot is consumed");
+    assert.equal(effortWarnText(logs), "", "no effort warning is invented for the applied level");
   });
 
   it("leaves effort alone for a bare literal id with a colon suffix", async () => {
-    const literalRows = [{ provider: "p", id: "b:high" }];
-    const { calls } = await rotate(["b:high"], { rows: literalRows, startModel: "p/b:high" });
+    const literalRows = [
+      { provider: "p", id: "b:high" },
+      { provider: "p", id: "a" },
+    ];
+    const { calls, cursor, logs, initialCurrent } = await rotate(["b:high", "p/a"], {
+      rows: literalRows,
+      startModel: "pool/default",
+    });
+    assert.deepEqual(initialCurrent, { provider: "pool", id: "default" }, "rotation starts from the selected pool model");
     assert.deepEqual(calls, ["setModel:p/b:high"]);
+    assert.equal(cursor, 1, "the accepted literal slot is consumed");
+    assert.equal(effortWarnText(logs), "", "no effort warning is invented for the literal id");
   });
 
   it("leaves a literal :free id untouched and sets no level", async () => {

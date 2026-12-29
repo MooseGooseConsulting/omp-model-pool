@@ -44,11 +44,15 @@ test("changelog: one new section on top of the base, and it can be read back", (
   assert.equal(changelogSection(out, "9.9.9"), "");
 });
 
-test("release: importing the helper with a version argument prints release notes", () => {
-  const scriptUrl = new URL("../../scripts/release/bump.mjs", import.meta.url).href;
-  const source = `import { changelogSection } from ${JSON.stringify(scriptUrl)}; process.stdout.write(changelogSection('# Changelog\\n\\n## 0.3.1 (2026-12-21)\\n\\n* fix: example\\n', process.argv[1]));`;
-  const output = execFileSync(process.execPath, ["--input-type=module", "-e", source, "0.3.1"], { encoding: "utf8" });
-  assert.equal(output, "* fix: example");
+test("release: the CLI prints a version's changelog section, or the first-release fallback", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "bump-notes-"));
+  const changelog = path.join(dir, "CHANGELOG.md");
+  writeFileSync(changelog, "# Changelog\n\n## 0.3.1 (2026-12-21)\n\n* fix: example\n");
+  const notes = (version) => execFileSync("node", [SCRIPT, "--release-notes", version, "--changelog", changelog], { encoding: "utf8" });
+  assert.equal(notes("0.3.1"), "* fix: example");
+  assert.equal(notes("9.9.9"), "First release.");
+  writeFileSync(changelog, "");
+  assert.equal(notes("0.3.1"), "First release.");
 });
 
 test("package.json and lock: only the version changes", () => {
@@ -178,10 +182,12 @@ test("script: a package without a changelog gets one, and its bump can be undone
   run("commit", "-qam", "change a");
   bump(dir, "feat(a): add x");
   assert.equal(version(dir, "a"), "0.4.0");
+  assert.equal(readFileSync(path.join(dir, "packages", "a", "CHANGELOG.md"), "utf8"), "# Changelog\n\n## 0.4.0 (2026-12-16)\n\n* feat(a): add x (#7)\n");
   run("add", "-A");
   run("commit", "-qm", "bump");
   bump(dir, "docs(a): add x");
   assert.equal(version(dir, "a"), "0.3.0");
+  assert.equal(readFileSync(path.join(dir, "packages", "a", "CHANGELOG.md"), "utf8"), "# Changelog\n");
 });
 
 test("script: a version raised by hand after the bot's bump is kept", () => {

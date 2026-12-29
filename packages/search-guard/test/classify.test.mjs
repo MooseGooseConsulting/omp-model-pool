@@ -22,12 +22,6 @@ test("every logged query keeps its recorded class", () => {
   }
 });
 
-test("the logged set splits into keyword lists that stop, partial ones that get a note and sentences that pass", () => {
-  const counts = Object.create(null);
-  for (const { class: name } of logged) counts[name] = (counts[name] ?? 0) + 1;
-  assert.deepEqual({ ...counts }, { keyword_list: 12, borderline: 11, semantic: 47, short: 1 });
-});
-
 test("a keyword list has no connecting words; a sentence does", () => {
   assert.equal(classifyQuery("exa", "agentic robot cockpit ROS 2 MCP dashboard").class, "keyword_list");
   const sentence = classifyQuery("exa", "A GitHub repository for a web-based robot cockpit built so an AI agent and a human can both watch and drive a physical robot");

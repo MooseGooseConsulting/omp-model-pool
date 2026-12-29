@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   push:
     branches:
       - main
@@ -20,6 +21,41 @@ permissions:
   contents: read
 
 jobs:
+  verify-versions:
+    # The bump job can create a *different* commit. Check the commit being
+    # merged, including the branch dispatch after a bot push, without writing.
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify PR head against the base branch's version calculator
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -z "$NUMBER" ]; then
+            NUMBER=$(gh pr view "$GITHUB_REF_NAME" --json number --jq .number)
+          fi
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER")
+          jq -e --arg sha "$(git rev-parse HEAD)" \
+            '.state == "open" and .head.sha == $sha and .base.ref == "main"' <<< "$pr"
+          base=$(jq -r .base.sha <<< "$pr")
+          git show "$base:scripts/release/bump.mjs" > "$RUNNER_TEMP/bump.mjs"
+          node "$RUNNER_TEMP/bump.mjs" --base "$base" --title "$(jq -r .title <<< "$pr")" --pr "$NUMBER"
+          if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
+            git status --short
+            echo "::error::Versions or release notes do not match this PR. Wait for the version bump and its new checks."
+            exit 1
+          fi
+
   live:
     name: Live provider smoke
     # Only an explicit dispatch or the daily run may use the protected environment.
@@ -101,6 +137,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: npm run test:coverage
       - name: Upload coverage to CodeAnt
+        continue-on-error: true
         if: matrix.os == 'ubuntu-latest' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
         uses: CodeAnt-AI/codeant-coverage-action@a8938a62b2a8681f5832921b6a5090865848c3a1 # v0.0.6
         with:

@@ -49,10 +49,16 @@ export function ownerAgentDir() {
   return path.join(root, "agent");
 }
 
-/** Owner configuration files that must not change. Databases are excluded: they are live. */
+/**
+ * Owner configuration files that must not change. Databases are excluded:
+ * they are live. The model-pool config and its persisted counters are
+ * included (both resolved inside `ownerAgentDir()`, i.e. the active
+ * profile's agent dir only — no other profile is read), because a run
+ * whose isolation maps state elsewhere must never rewrite either file.
+ */
 export function ownerConfigFiles() {
   const agentDir = ownerAgentDir();
-  return ["config.yml", "settings.json", "models.yml", "mcp.json"].map((name) => ({
+  return ["config.yml", "settings.json", "models.yml", "mcp.json", "model-pool.json", "model-pool-state.json"].map((name) => ({
     name,
     file: path.join(agentDir, name),
   }));
@@ -255,15 +261,15 @@ export function writeRunManifest(isolated, data) {
  * such roots were left behind before this existed. Cleanup has to be runnable
  * after the fact, not only by the run that made the mess.
  *
- * Deliberately narrow: only `omp-live-*` directories under the OS temp dir, only
- * once they are older than an hour, and only when they carry part of the layout
- * this module creates.
+ * Deliberately narrow: only `omp-live-*` directories under `dir` (the OS temp
+ * dir unless a test injects an isolated directory), only once they are older
+ * than an hour, and only when they carry part of the layout this module creates.
  */
-export function sweepAbandonedRoots({ olderThanMs = 3_600_000 } = {}) {
+export function sweepAbandonedRoots({ olderThanMs = 3_600_000, dir = os.tmpdir() } = {}) {
   const removed = [];
   let entries;
   try {
-    entries = readdirSync(os.tmpdir(), { withFileTypes: true });
+    entries = readdirSync(dir, { withFileTypes: true });
   } catch {
     return removed;
   }
@@ -273,7 +279,7 @@ export function sweepAbandonedRoots({ olderThanMs = 3_600_000 } = {}) {
     // not a bare prefix: everything here is removed recursively, so a looser
     // test would delete a directory this suite never created.
     if (!entry.isDirectory() || !/^omp-live-[A-Za-z0-9]{6}$/.test(entry.name)) continue;
-    const full = path.join(os.tmpdir(), entry.name);
+    const full = path.join(dir, entry.name);
     try {
       if (now - statSync(full).mtimeMs < olderThanMs) continue; // possibly a run in flight
       const ours =

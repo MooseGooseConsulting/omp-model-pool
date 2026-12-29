@@ -123,8 +123,8 @@ test("quick sequential retries still reach the block limit", async () => {
     outcomes.push((await call("mcp__firecrawl_search", { query: SOUP }))?.block === true ? "block" : "run");
     clock.now += 2000;
   }
-  assert.deepEqual(outcomes.slice(0, 5), ["block", "block", "block", "block", "run"]);
-  assert.ok(decisions.some(entry => entry.decision === "allow_after_teach"));
+  assert.deepEqual(outcomes, ["block", "block", "block", "block", "run", "run", "block", "block"]);
+  assert.deepEqual(decisions.map(entry => entry.decision), ["block", "block", "block", "block", "allow_after_teach", "allow_after_teach", "block", "block"]);
 });
 
 test("a good query resets the count, and agents are counted separately", async () => {
@@ -277,7 +277,11 @@ test("a short keyword string gets the note instead of a stop, and a stop starts 
   const { call, decisions, clock } = load();
   const short = await call("mcp__firecrawl_search", { query: "agent-first robotics cockpit launched 2026" });
   assert.equal(short.block, undefined);
-  assert.equal(typeof short.additionalContext, "string");
+  assert.ok(short.additionalContext.includes("mcp__firecrawl_search"), "the note names the tool");
+  assert.ok(short.additionalContext.includes('Your query: "agent-first robotics cockpit launched 2026"'), "the note echoes the query");
+  assert.ok(short.additionalContext.includes("terms with no connecting words"), "the note says why it was flagged");
+  assert.ok(short.additionalContext.includes("Instead of:") && short.additionalContext.includes("Write:"), "the note shows how to write the next query");
+  assert.deepEqual([decisions[0].decision, decisions[0].note], ["allow_with_note", "short_keyword_string"]);
 
   const fresh = load();
   assert.equal((await fresh.call("mcp__firecrawl_search", { query: SOUP })).block, true);

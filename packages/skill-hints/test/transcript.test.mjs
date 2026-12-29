@@ -137,7 +137,9 @@ test("the latest compaction governs the context start", () => {
   const call = readCall("read-pdf", "skill://pdf");
   const result = readResult("read-pdf");
   assert.equal(scanTranscript([call, result], catalog, cwd).contextStart, 0);
-  assert.equal(scanTranscript([call, result, compaction(result.id)], catalog, cwd).contextStart, 1);
+  // Two distinct compactions: the later one wins, whichever entry it keeps.
+  assert.equal(scanTranscript([call, result, compaction(result.id, "first"), compaction(call.id, "latest")], catalog, cwd).contextStart, 0);
+  assert.equal(scanTranscript([call, result, compaction(call.id, "first"), compaction(result.id, "latest")], catalog, cwd).contextStart, 1);
   assert.equal(scanTranscript([call, result, compaction("missing")], catalog, cwd).contextStart, 2);
 });
 

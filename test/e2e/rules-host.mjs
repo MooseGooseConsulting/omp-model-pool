@@ -1,6 +1,7 @@
 // Install the marketplace package and drive the native OMP rule judge over loopback.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createIsolatedEnv } from "../live/isolated-env.mjs";
 import { findSessionFiles, runOmp } from "../live/omp-runner.mjs";
@@ -10,6 +11,8 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const modelPoolRoot = fileURLToPath(new URL("../../packages/model-pool", import.meta.url));
 const ruleName = "commit-message-template";
 let command;
+let judgeAnswer = "yes";
+let exerciseCount = 0;
 let toolCalls = 0;
 let judgmentCalls = 0;
 
@@ -18,7 +21,7 @@ const fixture = await startLoopbackFixture({
   scriptedReply(body, { model, tools }) {
     if (model === "a" && JSON.stringify(body.messages).includes("Does this output make, draft, or report a commit")) {
       judgmentCalls += 1;
-      return { text: "yes" };
+      return { text: judgeAnswer };
     }
     if (tools.includes("bash") && toolCalls === 0) {
       toolCalls += 1;
@@ -57,8 +60,18 @@ function jsonLines(content) {
   return content.split(/\r?\n/).filter(line => line.startsWith("{")).map(line => JSON.parse(line));
 }
 
-async function exerciseRule(nextCommand, shouldWarn) {
-  command = nextCommand;
+async function exerciseRule(baseCommand, { shouldWarn, expectedJudgeCalls }) {
+  judgeAnswer = shouldWarn ? "yes" : "no";
+  exerciseCount += 1;
+  const marker = path.join(isolated.workDir, `bash-executed-${exerciseCount}.txt`);
+  const token = `bash-executed-${exerciseCount}`;
+  assert.equal(existsSync(marker), false, "the isolated side-effect marker starts absent");
+  // The marker segment runs after `;`, so it executes even though the fixture
+  // git commit targets a missing folder and cannot succeed: real Bash
+  // execution is proved by the file, never by assuming the commit ran. The
+  // forward-slash spelling keeps the absolute path valid inside the shell on
+  // Windows as well as Linux.
+  command = `${baseCommand}; printf '%s' '${token}' > "${marker.replaceAll("\\", "/")}"`;
   toolCalls = 0;
   judgmentCalls = 0;
   const before = new Set(findSessionFiles(isolated.sessionDir).map(({ file }) => file));
@@ -68,13 +81,24 @@ async function exerciseRule(nextCommand, shouldWarn) {
     "--tools", "bash", "--model", `${FIXTURE_PROVIDER}/pin`, "-p", "Run the fixture tool and stop.",
   );
   assert.equal(toolCalls, 1, "the model executed the scripted Bash tool call");
-  assert.equal(judgmentCalls, Number(shouldWarn), "the native model judge received the rule question");
+  assert.equal(judgmentCalls, expectedJudgeCalls, "the native model judge received the rule question");
+  assert.equal(readFileSync(marker, "utf8"), token, "real Bash ran the scripted command (isolated side effect)");
   const events = jsonLines(stdout);
-  assert.equal(events.some(event => event.type === "ttsr_triggered" && event.rules?.some(rule => rule.name === ruleName)), shouldWarn);
+  const triggered = events.filter(event => event.type === "ttsr_triggered");
+  assert.equal(triggered.length, Number(shouldWarn), "exactly the expected ttsr_triggered events from the bash scope");
+  assert.equal(
+    triggered.filter(event => event.rules?.some(rule => rule.name === ruleName)).length,
+    Number(shouldWarn),
+    "the triggered event names the commit-message rule",
+  );
   const sessions = findSessionFiles(isolated.sessionDir).filter(({ file }) => !before.has(file));
   assert.equal(sessions.length, 1, "one new transcript");
   const transcript = jsonLines(readFileSync(sessions[0].file, "utf8"));
-  assert.equal(transcript.some(entry => entry.type === "ttsr_injection"), shouldWarn);
+  const injections = transcript.filter(entry => entry.type === "ttsr_injection");
+  assert.equal(injections.length, Number(shouldWarn), "exactly the expected ttsr_injection transcript entries");
+  if (shouldWarn) {
+    assert.match(JSON.stringify(injections), /commit-message-template|body says why/, "the injection carries the commit-message rule");
+  }
 }
 
 try {
@@ -84,14 +108,19 @@ try {
   const prompt = await omp("render-system", "--no-skills", "--no-project");
   assert.match(prompt, /<generic-rules>[\s\S]*# Reply formatting/);
   assert.match(prompt, /<domain-rules>[\s\S]*computer-first/);
-  // A missing directory keeps the synthetic Git command from creating a commit.
-  await exerciseRule('true\ngit -C "missing fixture folder" commit \\\n  -mfix', true);
-  await exerciseRule('git -C "missing fixture folder" commit --no-edit; echo --message ignored', false);
+  // The first two runs send the identical triggering command and differ only
+  // in the judge's answer, so the no-warn run proves the judge was consulted
+  // and declined; the third proves the regex gate keeps an unrelated
+  // `--message` out of the judge entirely. A missing directory keeps every
+  // synthetic Git command from creating a commit.
+  await exerciseRule('true\ngit -C "missing fixture folder" commit \\\n  -mfix', { shouldWarn: true, expectedJudgeCalls: 1 });
+  await exerciseRule('true\ngit -C "missing fixture folder" commit \\\n  -mfix', { shouldWarn: false, expectedJudgeCalls: 1 });
+  await exerciseRule('git -C "missing fixture folder" commit --no-edit; echo --message ignored', { shouldWarn: false, expectedJudgeCalls: 0 });
   assert.equal(fixture.stats().overrun, false, "fixture stayed within its request limit");
-  console.log("Rules marketplace, prompt, native judge, and shell boundary: PASS");
+  console.log("Rules marketplace, prompt, native judge, shell boundary, and negative controls: PASS");
 } finally {
-  assert.equal(await fixture.close(), true, "loopback fixture closed");
-  if (!await isolated.cleanup()) {
-    console.warn(`Temporary OMP profile still in use: ${isolated.root}`);
-  }
+  const closed = await fixture.close();
+  const cleaned = await isolated.cleanup();
+  assert.equal(closed, true, "loopback fixture closed");
+  assert.equal(cleaned, true, `temporary OMP profile removed: ${isolated.root}`);
 }

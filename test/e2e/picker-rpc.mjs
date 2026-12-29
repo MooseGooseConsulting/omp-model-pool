@@ -297,6 +297,14 @@ function drive(isolated, steps) {
         finish(`step ${index + 1} (${step.name}) showed the wrong dialog`);
         return;
       }
+      if (msg.method === "select") {
+        const offered = (Array.isArray(msg.options) ? msg.options : []).map((o) => (typeof o === "string" ? o : o.label));
+        if (!check(offered.includes(step.answer), `${step.name} offers the scripted answer`, `offered: ${offered.join(" | ")}; wanted: ${step.answer}`)) {
+          send({ type: "extension_ui_response", id: msg.id, cancelled: true });
+          finish(`step ${index + 1} (${step.name}) answer was not among the offered options`);
+          return;
+        }
+      }
       say(`       selects: ${step.answer}`);
       send({ type: "extension_ui_response", id: msg.id, value: step.answer });
       index += 1;
@@ -423,9 +431,19 @@ async function main() {
       assignment.once("error", reject);
       assignment.once("exit", (code) => code === 0 ? resolve() : reject(Error(`Native role assignment exited ${code}`)));
     });
+    // The assigner exits 0 only after its persisted-config poll sees
+    // modelRoles.slow on the pool, with a pre-navigation snapshot proving
+    // it was not already there. Reopen host state in a fresh RPC process
+    // and require exactly one matching row carrying exactly one slow role,
+    // rather than any row/role that happens to match.
     const reopened = await pickerFrame(isolated, [], { type: "get_model_picker", query: "cheap-coders" }, frame => frame.id === "probe");
-    const row = reopened.data?.rows?.find(r => r.provider === "pool" && r.id === "cheap-coders");
-    check(row?.roles?.some(r => r.role === "slow" && !r.auto), "reopened native picker shows the slow role on the pool", JSON.stringify(row));
+    const matchingRows = (Array.isArray(reopened.data?.rows) ? reopened.data.rows : []).filter(r => r.provider === "pool" && r.id === "cheap-coders");
+    const slowRoles = matchingRows.length === 1 ? (matchingRows[0].roles ?? []).filter(r => r.role === "slow") : [];
+    check(
+      matchingRows.length === 1 && slowRoles.length === 1 && !slowRoles[0].auto,
+      "reopened native picker shows exactly one slow role on the pool",
+      JSON.stringify(reopened.data?.rows),
+    );
     const first = await reviewer(isolated, fixture, "b");
     await reviewer(isolated, fixture, "a");
     const status = await pickerFrame(isolated, ["--resume", first.parent], { type: "prompt", message: "/model-pool status" },
