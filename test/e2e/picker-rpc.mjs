@@ -11,7 +11,7 @@
 //      exact `model-pool.json` just saved by the picker (no OMP_MODEL_POOLS_JSON)
 //      and asserting on the loopback HTTP server's wire captures that Turn 1
 //      sends `b` with `reasoning_effort: "high"` and Turn 2 sends `a`.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -489,6 +489,11 @@ async function main() {
         );
       }
     }
+
+    // The full-screen editor needs its own pools and agents, so it isolates itself.
+    const screen = fileURLToPath(new URL("./pool-screen.mjs", import.meta.url));
+    check(spawnSync(process.env.BUN_BIN || "bun", [screen], { stdio: "inherit", windowsHide: true, timeout: 180_000 }).status === 0,
+      "full-screen pool editor walkthrough");
 
     if (failures > 0 && outcome.stderr.trim().length > 0) say(`  omp stderr (first 800 chars): ${outcome.stderr.trim().slice(0, 800)}`);
   } finally {

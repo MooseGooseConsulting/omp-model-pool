@@ -81,8 +81,8 @@ interface UndoStep {
   what: string;
   row: Row;
   run(): Promise<Outcome>;
-  /** Repeated changes of one entry's level undo as one. */
-  tag?: string;
+  /** Repeated changes of one entry's level undo as one: the list before the first and after the last. */
+  merge?: { tag: string; before: string[] | null; after: string[] | null };
 }
 
 const same = (a: readonly string[] | null | undefined, b: readonly string[] | null | undefined): boolean =>
@@ -194,7 +194,7 @@ export class PoolEditor {
     return [
       ["enter", "swap"],
       ["a", "add below"],
-      ["space", "move"],
+      ...(this.slots(row.pool).length > 1 ? ([["space", "move"]] as [string, string][]) : []),
       ...(info.levels === undefined ? [] : ([["←/→", "thinking"]] as [string, string][])),
       ...(info.fastTier ? ([["f", info.fast ? "normal speed" : "fast"]] as [string, string][]) : []),
       ["d", "remove"],
@@ -221,9 +221,10 @@ export class PoolEditor {
 
   async #press(key: EditorKey): Promise<void> {
     this.status = undefined;
-    this.#follow();
-    const mode = this.mode;
     if (key.id === "ctrl+c") return this.#close();
+    // The key was meant for the step the outside change ended, not for the list.
+    if (this.#follow()) return;
+    const mode = this.mode;
     if (mode.kind === "list") return this.#pressList(key);
     if (key.id === "escape") {
       if (mode.kind === "search" && mode.query.length > 0) this.mode = { ...mode, query: "", at: 0 };
@@ -393,17 +394,20 @@ export class PoolEditor {
     this.status = { text, tone };
   }
 
-  /** Keep the highlight and an open step on something that still exists after an outside change. */
-  #follow(): void {
+  /** Catch up with an outside change to the pools. True when it ended the step that was open. */
+  #follow(): boolean {
     const revision = this.#host.revision();
-    if (revision === this.#revision) return;
+    if (revision === this.#revision) return false;
     this.#revision = revision;
     const mode = this.mode;
-    if (mode.kind === "move" || mode.kind === "delete" || (mode.kind === "search" && mode.swap) || mode.kind === "role") {
+    const ended =
+      mode.kind === "move" || mode.kind === "delete" || (mode.kind === "search" && mode.swap) || mode.kind === "role";
+    if (ended) {
       this.mode = { kind: "list" };
       this.#say("the pools changed outside this screen", "warning");
     }
     this.#clamp();
+    return ended;
   }
 
   #clamp(): void {
@@ -483,23 +487,20 @@ export class PoolEditor {
       this.#say(outcome.error, "error");
       return false;
     }
-    const last = this.#undo.at(-1);
-    const merge = tag !== undefined && last?.tag === tag;
-    // Undo of a merged step returns to the list before the first of them.
-    const restore = merge ? (last as UndoStep & { previous?: string[] | null }).previous ?? previous : previous;
-    if (merge) this.#undo.pop();
-    const oldRow: Row = undoIndex === undefined || row.kind !== "slot" ? row : { ...row, index: undoIndex };
-    const step: UndoStep & { previous: string[] | null } = {
+    // Merge only onto a step nobody else has changed the pool since, or undo would take their change with it.
+    const last = this.#undo.at(-1)?.merge;
+    const merged = tag !== undefined && last?.tag === tag && same(last.after, previous);
+    if (merged) this.#undo.pop();
+    const restore = merged ? last.before : previous;
+    this.#undo.push({
       what,
-      row: oldRow,
-      previous: restore,
-      ...(tag === undefined ? {} : { tag }),
+      row: undoIndex === undefined || row.kind !== "slot" ? row : { ...row, index: undoIndex },
+      ...(tag === undefined ? {} : { merge: { tag, before: restore, after: slots } }),
       run: async () =>
         same(this.#host.pools()[pool], slots)
           ? this.#host.save(pool, restore, this.#revision)
           : { ok: false, error: `${pool} changed since; nothing was undone` },
-    };
-    this.#undo.push(step);
+    });
     this.cursor = row;
     this.#clamp();
     this.#say(what, "success");
