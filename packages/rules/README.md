@@ -8,7 +8,7 @@ Each change ships through the normal release, like the other plugins.
 | Rule | When it applies |
 |---|---|
 | `reply-formatting.md` | Every turn (`alwaysApply: true`). Use callouts, steps, stats and details blocks. This replaces `~/.omp/agent/RULES.md`, which plugins cannot provide. |
-| `commit-message-template.md` | When a `git commit` with a message runs. The judge warns if the commit body leaves out why, or reports an unrun check as run. |
+| `commit-message-template.md` | When the conditional rule matches a Git commit with a message or file argument, or an eval `.commit(...)` call. The judge checks for missing rationale and claims about unrun checks. |
 | `computer-first.md` | Main agent only. For questions about live desktop state, look at the window before guessing from files. |
 
 ## Install
@@ -19,21 +19,36 @@ See the [repository README](../../README.md#install):
 omp plugin install rules@omp-model-pool
 ```
 
-Then remove the copies these rules replace, so no rule loads twice:
+### Migrate existing rules
 
-```bash
-rm ~/.omp/agent/RULES.md ~/.omp/agent/rules/commit-message-template.md ~/.omp/agent/rules/computer-first.md
-```
+Once the plugin is installed, back up the loose copies and move the rules it
+replaces out of OMP's discovery paths. Look for the reply-formatting block in
+`~/.omp/agent/RULES.md` and the loose `commit-message-template.md` and
+`computer-first.md` in `~/.omp/agent/rules/`. Preserve any unrelated content
+in `RULES.md` and any local additions you want to keep. Fresh installs can skip
+this step.
+
+On a machine enrolled in `agentic-configuration`, migrate through the fleet
+manifest and managed rule files so the next `agentcfg pull` does not restore
+the loose copies. Keep using the fleet-managed rules until that migration ships.
+
+## Verify a checkout
 
 To check a change before it is released, install this checkout into a
 throwaway OMP config directory and print the system prompt. Rules that always
 apply show under `<generic-rules>`, rules scoped to agents under
 `<domain-rules>`. Conditional rules such as `commit-message-template.md` are
-not listed; they fire when their condition matches.
+absent from the startup prompt. This smoke test verifies installation and
+prompt rendering. `node --test test/rules/commit-trigger.test.mjs` verifies the
+conditional pattern without invoking the model judge.
 
 ```bash
-export PI_CONFIG_DIR="$(mktemp -d)/.omp" OMP_SKIP_SETUP=1
-omp plugin marketplace add "$PWD"
-omp plugin install rules@omp-model-pool
-omp render-system --no-skills
+(
+  test_home="$(mktemp -d)" || exit 1
+  export HOME="$test_home" PI_CONFIG_DIR=.omp OMP_SKIP_SETUP=1
+  export PI_CODING_AGENT_DIR="$test_home/.omp/agent"
+  omp plugin marketplace add "$PWD" &&
+    omp plugin install rules@omp-model-pool &&
+    omp render-system --no-skills --no-project
+)
 ```

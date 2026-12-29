@@ -23,6 +23,10 @@ omp plugin marketplace add MooseGooseConsulting/omp-model-pool
 omp plugin install model-pool@omp-model-pool skill-hints@omp-model-pool search-guard@omp-model-pool rules@omp-model-pool
 ```
 
+If you already use loose copies of the OMP rules, follow the
+[one-time migration](packages/rules/README.md#migrate-existing-rules) after
+installing the rules plugin.
+
 ### Update
 
 Let OMP update the plugins by itself. Set this once on every machine:
