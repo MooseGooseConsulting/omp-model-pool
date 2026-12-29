@@ -15,6 +15,10 @@ on:
     - cron: "17 11 * * *"
   workflow_dispatch:
     inputs:
+      telemetry:
+        description: Also verify disposable Langfuse without provider credentials
+        type: boolean
+        default: false
       live_provider:
         description: Also verify real inference (requires an approved openrouter-live branch)
         type: boolean
@@ -45,12 +49,12 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
           if [ -z "$NUMBER" ]; then
-            prs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls")
+            prs=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls")
             NUMBER=$(jq -r --arg sha "$GITHUB_SHA" \
-              '[.[] | select(.state == "open" and .base.ref == "main" and .head.sha == $sha)] | first.number // empty' <<< "$prs")
+              '[.[][] | select(.state == "open" and .base.ref == "main" and .head.sha == $sha)] | if length == 1 then .[0].number else empty end' <<< "$prs")
             if [ -z "$NUMBER" ]; then
-              echo "Manual run without a matching open PR; no title to verify."
-              exit 0
+              echo "::error::Expected one open PR to main at this exact head. Re-run after opening or updating the PR."
+              exit 1
             fi
           fi
           pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER")
@@ -70,7 +74,7 @@ jobs:
     name: Live provider acceptance
     # Never expose an inference credential to a pull request.
     if: &acceptance >-
-      github.repository == 'MooseGooseConsulting/omp-model-pool' &&
+      github.repository == 'MooseGooseConsulting/omp-model-pool' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'schedule' ||
        (github.event_name == 'workflow_dispatch' && inputs.live_provider))
     environment: openrouter-live
@@ -120,9 +124,33 @@ jobs:
           OMP_LIVE_KILO_ANONYMOUS: "1"
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 
+  judge:
+    name: Native judge quality
+    if: *acceptance
+    environment: skill-hints-judge
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci && npm run build --workspace omp-skill-hints
+      - name: Evaluate skill decisions
+        run: node test/live/judge-quality.mjs
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_WORKERS_AI_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_AI_API_TOKEN }}
+
   telemetry:
     name: Langfuse acceptance
-    if: *acceptance
+    if: >-
+      github.repository == 'MooseGooseConsulting/omp-model-pool' &&
+      (github.event_name == 'push' || github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && (inputs.telemetry || inputs.live_provider)))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -200,7 +228,7 @@ jobs:
   # Only this job can write issues; the test jobs, which run repository code and
   # the downloaded OMP, keep a read-only token.
   report-daily-failure:
-    needs: [build-test, live, telemetry]
+    needs: [build-test, live, telemetry, judge]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
@@ -213,7 +241,7 @@ jobs:
         run: |
           title="CI fails on the latest OMP"
           TAG=$(gh release view --repo can1357/oh-my-pi --json tagName --jq .tagName || true)
-          body="CI against OMP ${TAG:-(not fetched)}: $RUN_URL. Builds, host and marketplace: ${{ needs.build-test.result }}. Live provider: ${{ needs.live.result }}. Langfuse: ${{ needs.telemetry.result }}. Check provider availability and infrastructure before attributing the failure to OMP."
+          body="CI against OMP ${TAG:-(not fetched)}: $RUN_URL. Builds, host and marketplace: ${{ needs.build-test.result }}. Live provider: ${{ needs.live.result }}. Langfuse: ${{ needs.telemetry.result }}. Native judge: ${{ needs.judge.result }}. Check provider availability and infrastructure before attributing the failure to OMP."
           number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then
             gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"

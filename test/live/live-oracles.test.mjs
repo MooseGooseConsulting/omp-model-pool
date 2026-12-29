@@ -68,11 +68,13 @@ it("strict live smoke fails when missing credentials prevent inference", () => {
     TMP: dir,
     SystemRoot: process.env.SystemRoot,
   };
-  const optional = spawnSync(process.execPath, [script], { env, encoding: "utf8", timeout: 10000 });
+  // Windows sandbox cleanup can take 45s waiting for native file locks.
+  const timeout = process.platform === "win32" ? 55_000 : 10_000;
+  const optional = spawnSync(process.execPath, [script], { env, encoding: "utf8", timeout });
   const required = spawnSync(process.execPath, [script], {
     env: { ...env, OMP_LIVE_REQUIRE_INFERENCE: "1" },
     encoding: "utf8",
-    timeout: 10000,
+    timeout,
   });
   assert.equal(optional.status, 0, optional.stderr);
   assert.match(optional.stdout, /\[SKIP\] free route discovery .* no credential/);

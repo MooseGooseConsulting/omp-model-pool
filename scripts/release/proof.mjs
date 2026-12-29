@@ -2,18 +2,29 @@
 // Exact-commit CI proof for a release candidate: the latest credible
 // ci.yml run on the exact SHA on main (push, schedule or
 // workflow_dispatch in this repo) must be completed successfully, and
-// its latest attempt's jobs alone must contain every required job
-// completed successfully. Stale greens, partial reruns, forks and
-// other branches prove nothing. Read-only; executes no candidate code.
+// within that run alone the newest execution of every required job
+// must be successful with its key steps successful. Rerun-failed-jobs
+// retries only failed jobs, so earlier successes in the same run are
+// carried over; previous run ids never prove anything, and a newer
+// failure/skipped/missing step supersedes any stale success. Strict
+// per-attempt metadata and duplicate evidence fail closed. Read-only;
+// executes no candidate code.
 // Usage: node scripts/release/proof.mjs --commit <sha> --repo <owner/repo>
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const REQUIRED_JOBS = [
-  "build-test (ubuntu-latest)", "build-test (windows-latest)",
-  "Live provider acceptance", "Langfuse acceptance",
-];
+// Key step(s) that must run successfully in the newest execution, so
+// skipped work inside an otherwise green job proves nothing. The build
+// step name differs per OS in ci.yml (coverage variant on ubuntu).
+const REQUIRED_STEPS = {
+  "build-test (ubuntu-latest)": ["Build and unit tests with coverage", "E2E against real OMP (loopback fixture)"],
+  "build-test (windows-latest)": ["Build and unit tests", "E2E against real OMP (loopback fixture)"],
+  "Live provider acceptance": ["Verify the free-only key and run live OpenRouter inference"],
+  "Langfuse acceptance": ["Read back OMP spans and scores in a disposable Langfuse project"],
+  "Native judge quality": ["Evaluate skill decisions"],
+};
+const REQUIRED_JOBS = Object.keys(REQUIRED_STEPS);
 const isTrustedRun = (run, sha, repo) =>
   run?.path === ".github/workflows/ci.yml" &&
   ["push", "schedule", "workflow_dispatch"].includes(run.event) &&
@@ -48,15 +59,39 @@ export function proveCommit({ commit, repository, readPages = ghReadPages } = {}
   if (!Number.isInteger(run.id) || run.id <= 0 || !Number.isInteger(run.run_attempt) || run.run_attempt < 1) throw new Error("latest CI run is malformed (id/run_attempt)");
   if (run.status !== "completed") throw new Error(`latest CI run ${run.id} is ${run.status ?? "unknown"}, not completed`);
   if (run.conclusion !== "success") throw new Error(`latest CI run ${run.id} concluded ${run.conclusion ?? "unknown"}, not success`);
-  const jobs = collect(`repos/${repository}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`, "jobs");
+  // Only this run id, same SHA. Collect every attempt so a
+  // rerun-failed-jobs attempt (which repeats only failed jobs) can
+  // carry over earlier successes of this run; newest per job wins below.
+  const executions = new Map();
+  let latestAttemptHasRequired = false;
+  for (let attempt = 1; attempt <= run.run_attempt; attempt++) {
+    const jobs = collect(`repos/${repository}/actions/runs/${run.id}/attempts/${attempt}/jobs`, "jobs");
+    const seen = new Set();
+    for (const job of jobs) {
+      if (!REQUIRED_JOBS.includes(job?.name)) continue;
+      if (seen.has(job.name)) throw new Error(`duplicate evidence for job '${job.name}' in run ${run.id} attempt ${attempt}`);
+      seen.add(job.name);
+      if (job.head_sha?.toLowerCase() !== sha || job.run_id !== run.id || job.run_attempt !== attempt)
+        throw new Error(`job '${job.name}' does not belong to run ${run.id} attempt ${attempt} at ${sha}`);
+      executions.set(job.name, job);
+      if (attempt === run.run_attempt) latestAttemptHasRequired = true;
+    }
+  }
+  if (run.run_attempt > 1 && !latestAttemptHasRequired)
+    throw new Error(`latest attempt ${run.run_attempt} of run ${run.id} has no required job evidence; stale success from earlier attempts proves nothing`);
   for (const name of REQUIRED_JOBS) {
-    const matches = jobs.filter((job) => job?.name === name);
-    if (matches.length !== 1) throw new Error(`job '${name}' must appear exactly once in run ${run.id} attempt ${run.run_attempt}`);
-    const [job] = matches;
-    if (job.head_sha?.toLowerCase() !== sha || job.run_id !== run.id || job.run_attempt !== run.run_attempt)
-      throw new Error(`job '${name}' does not belong to run ${run.id} attempt ${run.run_attempt} at ${sha}`);
+    const job = executions.get(name);
+    if (!job) throw new Error(`job '${name}' has no evidence in run ${run.id} attempts 1-${run.run_attempt} at ${sha}`);
     if (job.status !== "completed" || job.conclusion !== "success")
       throw new Error(`job '${name}' is ${job.status ?? "unknown"}/${job.conclusion ?? "unknown"}, not successful`);
+    if (!Array.isArray(job.steps)) throw new Error(`job '${name}' in run ${run.id} attempt ${job.run_attempt} has no step evidence`);
+    for (const stepName of REQUIRED_STEPS[name]) {
+      const matches = job.steps.filter((s) => s?.name === stepName);
+      if (matches.length !== 1) throw new Error(`step '${stepName}' of job '${name}' must appear exactly once in run ${run.id} attempt ${job.run_attempt}`);
+      const [s] = matches;
+      if (s.status !== "completed" || s.conclusion !== "success")
+        throw new Error(`step '${stepName}' of job '${name}' is ${s.status ?? "unknown"}/${s.conclusion ?? "unknown"}, not successful`);
+    }
   }
   return { commit: sha, repository, runId: run.id, runAttempt: run.run_attempt, runEvent: run.event, jobs: [...REQUIRED_JOBS] };
 }
