@@ -330,9 +330,8 @@ async function findAvailablePair(candidates, env, fetchImpl = fetch) {
       if (++attempts > 6) break;
       const headers = { "content-type": "application/json" };
       if (key) headers.authorization = `Bearer ${key}`;
-      let response;
       try {
-        response = await fetchImpl(PROVIDERS[provider].chatUrl, {
+        const response = await fetchImpl(PROVIDERS[provider].chatUrl, {
           method: "POST",
           headers,
           redirect: "error",
@@ -340,18 +339,27 @@ async function findAvailablePair(candidates, env, fetchImpl = fetch) {
           body: JSON.stringify({
             model: route.catalogId,
             messages: [{ role: "user", content: "Reply with exactly: OK" }],
-            max_tokens: 16,
-            stream: true,
+            max_tokens: 512,
+            stream: false,
           }),
         });
-        await response.body?.cancel();
+        if (!response.ok) {
+          await response.body?.cancel();
+          notes.push(`${route.selector}: HTTP ${response.status}`);
+          if ([401, 402, 403].includes(response.status)) break;
+          continue;
+        }
+        // A 200 alone can still represent an upstream error. Use a complete
+        // non-streaming response for discovery; OMP tests the stream itself.
+        const payload = await response.json();
+        const choice = payload?.choices?.[0];
+        const text = choice?.message?.content;
+        if (payload?.error || choice?.finish_reason !== "stop" || typeof text !== "string" || !text.trim()) {
+          notes.push(`${route.selector}: no completed text`);
+          continue;
+        }
       } catch (err) {
         notes.push(`${route.selector}: ${networkHint(err)}`);
-        continue;
-      }
-      if (!response.ok) {
-        notes.push(`${route.selector}: HTTP ${response.status}`);
-        if ([401, 402, 403].includes(response.status)) break;
         continue;
       }
       selected.push(route);
@@ -391,8 +399,8 @@ export async function selectRoutes(userEnv = process.env, { fetchImpl, timeoutMs
   if (rawOverride.trim().length > 0) {
     const parsed = parseExplicitRoutes(rawOverride);
     if (!parsed.ok) return { status: "fail", routes: [], reason: parsed.reason };
-    if (requireOpenRouter && !parsed.routes.slice(-2).some(route => route.provider === "openrouter")) {
-      return { status: "fail", routes: [], reason: "the rotating pair must include OpenRouter" };
+    if (requireOpenRouter && parsed.routes.at(-1).provider !== "openrouter") {
+      return { status: "fail", routes: [], reason: "the resumed route must use OpenRouter" };
     }
 
     const providersNeeded = [...new Set(parsed.routes.map((route) => route.provider))];

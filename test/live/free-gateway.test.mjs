@@ -495,7 +495,7 @@ test("require-OpenRouter mode probes verified routes, Kilo only as a distinct ba
   const paid = textCatalogEntry("owner/paid-1b:free", { prompt: "0.0001", completion: "0" });
   // Catalogs are served per provider; chat probes answer 200 only for ids in
   // `available` (429 otherwise), like a rate-limited free route would.
-  const run = async ({ openRouterRows, kiloRows, available }) => {
+  const run = async ({ openRouterRows, kiloRows, available, replies = {} }) => {
     const calls = [];
     const fetchImpl = async (url, options) => {
       const href = String(url);
@@ -505,12 +505,14 @@ test("require-OpenRouter mode probes verified routes, Kilo only as a distinct ba
       }
       const model = JSON.parse(options.body).model;
       calls.push({ url: href, options, model });
-      return new Response("{}", { status: available.has(model) ? 200 : 429 });
+      if (replies[model]) return replies[model];
+      if (!available.has(model)) return new Response(null, { status: 429 });
+      return Response.json({ choices: [{ finish_reason: "stop", message: { content: "OK" } }] });
     };
     return { calls, selected: await selectRoutes(env, { fetchImpl }) };
   };
   const ids = (routes) => routes.map((route) => route.catalogId).sort();
-  const providers = (routes) => routes.map((route) => route.provider).sort();
+  const providers = (routes) => routes.map((route) => route.provider);
 
   // Two available OpenRouter routes win outright; the paid row would rank
   // first on size but is never probed, because the catalog verdict excludes it.
@@ -527,8 +529,29 @@ test("require-OpenRouter mode probes verified routes, Kilo only as a distinct ba
   assert.deepEqual(ids(twoOpenRouter.selected.routes), [alpha, beta].sort());
   assert.equal(twoOpenRouter.calls.some((call) => call.model === paid.id), false);
 
+  const broken = ["owner/error-1b:free", "owner/empty-1b:free", "owner/stream-1b:free"];
+  const recovered = await run({
+    openRouterRows: [...broken, alpha, beta].map(id => textCatalogEntry(id)),
+    kiloRows: [],
+    available: new Set([alpha, beta]),
+    replies: {
+      [broken[0]]: Response.json({ error: { message: "unavailable" } }),
+      [broken[1]]: Response.json({ choices: [{ finish_reason: "stop", message: { content: " " } }] }),
+      [broken[2]]: new Response('data: {"error":{"message":"unavailable"}}\n\n'),
+    },
+  });
+  assert.deepEqual(ids(recovered.selected.routes), [alpha, beta].sort());
+
+  for (const prefix of ["", `openrouter/${beta},`]) {
+    const result = await selectRoutes({
+      ...env, OMP_LIVE_ROUTES: `${prefix}openrouter/${alpha},kilo/${backup}`,
+    }, { fetchImpl: async () => assert.fail("invalid resume route must not contact a provider") });
+    assert.equal(result.status, "fail");
+    assert.match(result.reason, /resumed route/);
+  }
+
   // One limited + one available OpenRouter route: the anonymous Kilo backup
-  // supplies the second slot, without the OpenRouter key being forwarded.
+  // supplies the first slot, without the OpenRouter key being forwarded.
   const limited = "owner/limited-2b:free";
   const availableModel = "owner/available-3b:free";
   const withBackup = await run({
