@@ -113,9 +113,10 @@ One pull request is one release. There is no separate release pull request.
    both platforms, Live provider acceptance and Langfuse acceptance in the
    same attempt. A skip, partial rerun or newer green commit cannot substitute.
    Offline dispatches don't count. Use **Re-run all jobs** on the latest
-   full main run for that revision after an outage. Release checks the
-   triggering revision even if no package version changed. It can backfill
-   an earlier version only with that revision's own proof. It tags the merge
+   full main run for that revision after an outage. After successful full CI,
+   Release verifies the triggering revision even if no version changed.
+   Starting Release manually only scans for untagged versions. In either case
+   a backfill needs its own introducing revision's proof. It tags the merge
    (e.g. `omp-skill-hints-v0.4.0`) and publishes its changelog on GitHub,
    not npm. This gates release records, not marketplace access to `main`.
 
@@ -204,7 +205,7 @@ These checks use transcripts, HTTP captures, stored configuration and tool resul
   of the checked-out revision. A second profile upgrades the three published
   `0.3.0` extensions to that same revision. Only the **starting** rules
   package uses a synthetic older version because it has no previous release.
-  The suite checks installed versions and files, rendered rules, preserved
+  The suite checks installed versions, manifests and declared Git files, rendered rules, preserved
   pool state and the next model served without a source extension override.
   It doesn't test GitHub cloning, automatic rollout or fleet configuration.
 
