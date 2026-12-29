@@ -416,7 +416,7 @@ async function main() {
     await reviewer(isolated, fixture, "slow-a");
 
     const assigner = fileURLToPath(new URL("./model-hub-assign.mjs", import.meta.url));
-    const assignment = spawn("bun", [assigner, path.join(isolated.agentDir, "config.yml"), bin, ...isolated.ompArgs], {
+    const assignment = spawn(process.env.BUN_BIN || "bun", [assigner, path.join(isolated.agentDir, "config.yml"), bin, ...isolated.ompArgs], {
       cwd: isolated.workDir, env: isolated.env, stdio: "inherit", windowsHide: true,
     });
     await new Promise((resolve, reject) => {
