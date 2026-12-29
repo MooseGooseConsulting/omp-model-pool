@@ -189,10 +189,10 @@ the issue "CI fails on the latest OMP". Release publishing waits for passing CI.
 OMP_LIVE_KILO_ANONYMOUS=1 OMP_LIVE_REQUIRE_INFERENCE=1 npm run test:live
 ```
 
-The **Live provider smoke** workflow runs daily on `main` and on manual
-dispatch. To run it alongside both offline jobs, check **Also verify real
-inference** when starting **CI**. Neither PRs nor ordinary CI dispatches
-receive the live credential.
+The **Live provider smoke** job runs in daily CI on `main`. To include it in
+a manual run, check **Also verify real inference** when starting **CI**.
+It runs alongside the Linux and Windows offline jobs.
+Neither PRs nor ordinary dispatches receive the live credential.
 
 Set `OPENROUTER_API_KEY` in the `openrouter-live` GitHub environment, restricted
 to `main`. Use an inference key with a $0 limit including BYOK, never a management

@@ -21,8 +21,53 @@ permissions:
 
 jobs:
   live:
-    if: github.event_name == 'workflow_dispatch' && inputs.live_provider
-    uses: ./.github/workflows/live-provider.yml
+    name: Live provider smoke
+    # Only an explicit dispatch or the daily run may use the protected environment.
+    if: (github.event_name == 'workflow_dispatch' && inputs.live_provider) || (github.event_name == 'schedule' && github.repository == 'MooseGooseConsulting/omp-model-pool')
+    environment: openrouter-live
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install and build dependencies
+        run: |
+          npm ci
+          npm run build
+      - name: Install OMP
+        id: omp
+        uses: ./.github/actions/install-omp
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Verify the free-only key and run live OpenRouter inference
+        run: |
+          node --input-type=module <<'NODE'
+          const key = process.env.OPENROUTER_API_KEY;
+          if (!key) throw new Error("Missing openrouter-live environment secret OPENROUTER_API_KEY");
+          const response = await fetch("https://openrouter.ai/api/v1/key", {
+            headers: { authorization: `Bearer ${key}` },
+            redirect: "error",
+            signal: AbortSignal.timeout(15000),
+          });
+          if (!response.ok) throw new Error(`OpenRouter key check failed: HTTP ${response.status}`);
+          const { data } = await response.json();
+          if (data.limit !== 0 || data.limit_remaining !== 0 || data.include_byok_in_limit !== true) {
+            throw new Error("OpenRouter smoke requires a $0 spending limit including BYOK");
+          }
+          console.log(`Verified $0 cap including BYOK. Key expires: ${data.expires_at ?? "never"}`);
+          NODE
+          node test/live/run-live.mjs
+        env:
+          OMP_BIN: ${{ steps.omp.outputs.path }}
+          OMP_LIVE_REQUIRE_INFERENCE: "1"
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 
   # scripts/hooks/pre-push runs typecheck and unit tests before a push. CI repeats the unit
   # tests from a clean install on Linux and Windows, because the packages have Windows-only
@@ -78,7 +123,7 @@ jobs:
   # Only this job can write issues; the test jobs, which run repository code and
   # the downloaded OMP, keep a read-only token.
   report-daily-failure:
-    needs: build-test
+    needs: [build-test, live]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
@@ -91,7 +136,7 @@ jobs:
         run: |
           title="CI fails on the latest OMP"
           TAG=$(gh release view --repo can1357/oh-my-pi --json tagName --jq .tagName || true)
-          body="The daily CI run failed against OMP ${TAG:-(not fetched)}: $RUN_URL. Machines with update.auto may already run this OMP, and no release ships until CI passes."
+          body="The daily CI run failed against OMP ${TAG:-(not fetched)}: $RUN_URL. Build and host tests: ${{ needs.build-test.result }}. OpenRouter live smoke: ${{ needs.live.result }}. Check for provider availability or credential failures before attributing the failure to OMP."
           number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then
             gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
