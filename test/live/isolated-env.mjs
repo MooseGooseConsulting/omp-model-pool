@@ -227,19 +227,17 @@ export function createIsolatedEnv({ poolConfig, repoRoot, label = "run", provide
     // kill a shared process or accept a leftover directory as success.
     async cleanup() {
       const deadline = performance.now() + (process.platform === "win32" ? 45_000 : 2_000);
-      for (;;) {
+      do {
         try {
           rmSync(root, { recursive: true, force: true });
         } catch (error) {
           if (!["EPERM", "EBUSY", "ENOTEMPTY", "EACCES"].includes(error.code)) throw error;
-          if (performance.now() >= deadline) {
-            console.error(`Sandbox cleanup blocked: ${error.code} at ${error.path}`);
-            return false;
-          }
+          if (performance.now() >= deadline) console.error(`Sandbox cleanup blocked: ${error.code} at ${error.path}`);
         }
         if (!existsSync(root)) return true;
         await new Promise((resolve) => setTimeout(resolve, 200));
-      }
+      } while (performance.now() < deadline);
+      return !existsSync(root);
     },
   };
 }

@@ -26,7 +26,10 @@ async function withHost(name, fixture, test, overlayExtra = []) {
     writeModelsYaml(root.agentDir, fixture.port);
     await test(root);
   } finally {
-    assert.equal(await root.cleanup(), true, `Temporary OMP profile removed: ${root.root}`);
+    if (!await root.cleanup()) {
+      console.error(`Temporary OMP profile still in use: ${root.root}`);
+      process.exitCode = 1;
+    }
   }
 }
 

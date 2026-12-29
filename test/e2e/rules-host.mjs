@@ -121,6 +121,8 @@ try {
 } finally {
   const closed = await fixture.close();
   const cleaned = await isolated.cleanup();
-  assert.equal(closed, true, "loopback fixture closed");
-  assert.equal(cleaned, true, `temporary OMP profile removed: ${isolated.root}`);
+  if (!closed || !cleaned) {
+    console.error(`Rules fixture teardown failed: closed=${closed}, cleaned=${cleaned}, root=${isolated.root}`);
+    process.exitCode = 1;
+  }
 }

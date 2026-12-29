@@ -42,12 +42,19 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
         run: |
           if [ -z "$NUMBER" ]; then
-            NUMBER=$(gh pr view "$GITHUB_REF_NAME" --json number --jq .number)
+            prs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls")
+            NUMBER=$(jq -r --arg sha "$GITHUB_SHA" \
+              '[.[] | select(.state == "open" and .base.ref == "main" and .head.sha == $sha)] | first.number // empty' <<< "$prs")
+            if [ -z "$NUMBER" ]; then
+              echo "Manual run without a matching open PR; no title to verify."
+              exit 0
+            fi
           fi
           pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER")
           jq -e --arg sha "$(git rev-parse HEAD)" \
             '.state == "open" and .head.sha == $sha and .base.ref == "main"' <<< "$pr"
           base=$(jq -r .base.sha <<< "$pr")
+          git fetch --no-tags origin "$base"
           git show "$base:scripts/release/bump.mjs" > "$RUNNER_TEMP/bump.mjs"
           node "$RUNNER_TEMP/bump.mjs" --base "$base" --title "$(jq -r .title <<< "$pr")" --pr "$NUMBER"
           if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
