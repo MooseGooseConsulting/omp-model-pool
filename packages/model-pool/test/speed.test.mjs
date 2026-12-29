@@ -2,7 +2,25 @@
 // tier, and the host never sees the suffix in a model selector.
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { createFakeHost, makeModels } from "./helpers/fake-host.mjs";
+
+// The host's stream module does not exist under plain Node. Stand in for it, so a
+// direct pool/<name> request shows what the forwarder hands to `streamSimple`.
+const PI_AI = `data:text/javascript,${encodeURIComponent(`
+  export const calls = [];
+  export class AssistantMessageEventStream {
+    settled = Promise.withResolvers();
+    push() {}
+    end() { this.settled.resolve(); }
+    fail(err) { this.settled.reject(err); }
+  }
+  export async function* streamSimple(model, context, options) { calls.push({ model, options }); }
+`)}`;
+registerHooks({
+  resolve: (specifier, context, next) =>
+    specifier === "@oh-my-pi/pi-ai" ? { url: PI_AI, shortCircuit: true } : next(specifier, context),
+});
 
 const mod = await import("../dist/index.js");
 
@@ -152,5 +170,32 @@ describe("pool entry speed: notes and lookups", () => {
     mod.diagnosePools(models);
     assert.ok(looked.includes(`${ASTRA}:medium`));
     assert.deepEqual(looked.filter((spec) => spec.includes(":fast")), []);
+  });
+});
+
+describe("pool entry speed: direct pool requests", () => {
+  // What `pool/reviewers` hands to the host stream when the caller asked for high.
+  async function forward(entry, rows = ROWS) {
+    const { host } = setup([entry], { rows });
+    const { calls } = await import("@oh-my-pi/pi-ai");
+    const modelRegistry = { getApiKey: async () => "key" };
+    await host.handlers.session_start({ type: "session_start" }, host.mainCtx(makeModels(rows), { modelRegistry }));
+    const [, provider] = host.providers.at(-1);
+    await provider.streamSimple({ provider: "pool", id: "reviewers" }, {}, { reasoning: "high" }).settled.promise;
+    const { model, options } = calls.pop();
+    return [`${model.provider}/${model.id}`, options.reasoning, options.disableReasoning];
+  }
+
+  it("forwards a :fast entry with the entry's own thinking level", async () => {
+    assert.deepEqual(await forward(`${ASTRA}:medium`), [ASTRA, "medium", false]);
+    assert.deepEqual(await forward(`${ASTRA}:medium:fast`), [ASTRA, "medium", false]);
+    assert.deepEqual(await forward(`${ASTRA}:off`), [ASTRA, undefined, true]);
+    assert.deepEqual(await forward(`${ASTRA}:off:fast`), [ASTRA, undefined, true]);
+  });
+
+  it("forwards a model whose own id ends in :fast as that model", async () => {
+    const rows = ["openai/turbo", "openai/turbo:fast"];
+    assert.deepEqual(await forward("openai/turbo:fast", rows), ["openai/turbo:fast", "high", undefined]);
+    assert.deepEqual(await forward("openai/turbo:fast:medium", rows), ["openai/turbo:fast", "medium", false]);
   });
 });

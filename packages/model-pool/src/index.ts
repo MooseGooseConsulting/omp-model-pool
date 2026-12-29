@@ -278,7 +278,7 @@ function resolveExplicitThinking(
 ): { level?: ThinkingLevelLike; autoExplicit?: true } {
   if (models === undefined) return {};
   let first: { alternative: string; identity: string } | undefined;
-  for (const alternative of slot.split(",").map((part) => part.trim())) {
+  for (const alternative of splitSpeed(slot, models).base.split(",").map((part) => part.trim())) {
     if (alternative.length === 0) continue;
     let resolved: ModelLike | undefined;
     try {
