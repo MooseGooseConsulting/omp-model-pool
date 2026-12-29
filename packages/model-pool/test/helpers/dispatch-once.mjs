@@ -51,6 +51,25 @@ if (gated) {
   syncBuiltinESMExports();
 }
 
+// `--lock-refusals=<n>` makes the first n attempts to create the state-file lock
+// fail with EPERM, the way Windows answers a lock directory that another process
+// has just deleted while a third still holds a handle in it. The extension must
+// treat that as a busy lock; this reproduces it without racing real processes.
+const refusalFlag = process.argv.find((arg) => arg.startsWith("--lock-refusals="));
+if (refusalFlag !== undefined) {
+  const realMkdirSync = fsDefault.mkdirSync;
+  const lockPath = `${stateFile}.lock`;
+  let refusals = Number.parseInt(refusalFlag.slice("--lock-refusals=".length), 10) || 0;
+  fsDefault.mkdirSync = function refusingMkdirSync(p, options) {
+    if (p === lockPath && refusals > 0) {
+      refusals--;
+      throw Object.assign(new Error(`EPERM: operation not permitted, mkdir '${p}'`), { code: "EPERM", syscall: "mkdir", path: p });
+    }
+    return realMkdirSync(p, options);
+  };
+  syncBuiltinESMExports();
+}
+
 const mod = await import(pathToFileURL(dist).href);
 
 let subagentHandler;

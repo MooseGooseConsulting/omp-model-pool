@@ -36,7 +36,7 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 /** The pool extension lives in its own package; the integration suite stays at the root. */
 const POOL_PACKAGE = path.join(repoRoot, "packages", "model-pool");
 /** One OMP process may not outlive this; the loopback answers in milliseconds. */
-const PROCESS_TIMEOUT_MS = 20_000;
+const PROCESS_TIMEOUT_MS = Number(process.env.E2E_PROCESS_TIMEOUT_MS) > 0 ? Number(process.env.E2E_PROCESS_TIMEOUT_MS) : 20_000;
 
 const PROVIDER = FIXTURE_PROVIDER;
 const PIN_SELECTOR = `${PROVIDER}/pin`;
@@ -520,6 +520,26 @@ function enableModelFallback(overlayFile, label) {
   writeFileSync(overlayFile, after, "utf8");
 }
 
+/**
+ * Let a subagent think harder than the session that spawned it, for one case.
+ *
+ * Since OMP 19.8.5 a subagent's effort is capped at its parent's thinking level
+ * by default, whatever set it: an agent definition, a role's `:level` or a
+ * model selector's `:level`. A pool slot such as `slow-a:high` is a selector
+ * `:level`, so under a `low` parent it reaches the wire as `low`; that is OMP's
+ * policy and applies to every extension and role alike (the `^model:level`
+ * composer tag is the only per-use exemption). OMP 19.8.7 added
+ * `task.capEffortAtParent` to turn the cap off. The cases that assert a slot's
+ * own effort reaches the wire turn it off, so they test the pool and not the
+ * host's default. The replacement is asserted, like the retry patch above.
+ */
+function allowEffortAboveParent(overlayFile, label) {
+  const before = readFileSync(overlayFile, "utf8");
+  const after = before.replace("task:\n  maxConcurrency: 1", "task:\n  capEffortAtParent: false\n  maxConcurrency: 1");
+  expect(after !== before, `${label}: overlay lets a subagent exceed its parent's effort`, "task.capEffortAtParent set to false");
+  writeFileSync(overlayFile, after, "utf8");
+}
+
 async function caseFailoverChain() {
   const poolConfig = { slow: SLOW_POOL, persistCounters: true };
   await inIsolatedRoot(
@@ -841,6 +861,7 @@ async function caseDelegation() {
     caseOptions(poolConfig, { overlayExtra: ["modelRoles:", "  slow: pool/slow"] }),
     async (isolated) => {
       writeModelsYaml(isolated.agentDir, fixture.port);
+      allowEffortAboveParent(isolated.overlayFile, "case 2");
       // Route the loopback scout on the slow role: the bundled scout carries
       // no @slow model, which would leave the middle wraparound spawn
       // unrotated. Same mechanism as `omp agents unpack`.
