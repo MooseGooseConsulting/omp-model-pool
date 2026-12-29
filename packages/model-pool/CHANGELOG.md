@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 (2026-12-29)
+
+* feat(model-pool): run a single pool entry on the Fast tier with :fast (#63)
+
 ## 0.3.1 (2026-12-21)
 
 * fix: stop pools handing two processes the same model on Windows, and make the test suites reliable (#51)

@@ -167,6 +167,33 @@ function namesModelLiterally(selector: string, model: ModelLike): boolean {
   return wanted === identity || wanted === identityId(identity);
 }
 
+/** Suffix that asks for the provider's Fast tier on one pool entry. */
+const FAST_SUFFIX = ":fast";
+
+/**
+ * Split a trailing `:fast` off one pool entry. The host resolves models without
+ * it, so every lookup of an entry goes through here or `resolveSlot`. A model
+ * whose literal id ends in `:fast` keeps it, and a comma-separated fallback
+ * list has no speed of its own.
+ */
+function splitSpeed(slot: string, models: ModelsQuery | undefined): { base: string; fast: boolean } {
+  const trimmed = slot.trim();
+  if (!trimmed.endsWith(FAST_SUFFIX) || trimmed.includes(",")) return { base: slot, fast: false };
+  let literal = false;
+  try {
+    literal = models?.list().some((model) => namesModelLiterally(trimmed, model)) === true;
+  } catch {
+    // An unreadable registry cannot name a literal id.
+  }
+  if (literal) return { base: slot, fast: false };
+  return { base: trimmed.slice(0, -FAST_SUFFIX.length), fast: true };
+}
+
+/** Resolve one pool entry to its model, ignoring its speed. */
+function resolveSlot(models: ModelsQuery | undefined, slot: string): ModelLike | undefined {
+  return models?.resolve(splitSpeed(slot, models).base);
+}
+
 /**
  * Is the selector's `:level` suffix part of the literal id it resolved to,
  * rather than an effort request? True when the resolved id ends in that level
@@ -251,7 +278,7 @@ function resolveExplicitThinking(
 ): { level?: ThinkingLevelLike; autoExplicit?: true } {
   if (models === undefined) return {};
   let first: { alternative: string; identity: string } | undefined;
-  for (const alternative of slot.split(",").map((part) => part.trim())) {
+  for (const alternative of splitSpeed(slot, models).base.split(",").map((part) => part.trim())) {
     if (alternative.length === 0) continue;
     let resolved: ModelLike | undefined;
     try {
@@ -341,6 +368,8 @@ interface ProviderConfigLike {
 
 interface ExtensionApiLike {
   appendEntry?(customType: string, data: unknown): void;
+  /** Set one provider family's service tier for this session only. Optional: without it `:fast` entries run at normal speed. */
+  setServiceTier?(family: "openai" | "anthropic", tier: "priority" | undefined): void;
   on(
     event: "before_subagent_spawn",
     handler: (
@@ -1663,7 +1692,7 @@ function poolModelDefinitions(models: ModelsQuery | undefined): ProviderModelDef
     for (const selector of members) {
       let resolved: ModelLike | undefined;
       try {
-        resolved = models?.resolve(selector);
+        resolved = resolveSlot(models, selector);
       } catch {
         resolved = undefined;
       }
@@ -1835,7 +1864,7 @@ async function forwardTarget(poolName: string, sessionId: string | undefined): P
 
   let model: ModelLike | undefined;
   try {
-    model = models.resolve(selector);
+    model = resolveSlot(models, selector);
   } catch (err) {
     // A registry that throws for the chosen member is a failure of that
     // member: release the pin here, because the caller has no selector yet.
@@ -2302,7 +2331,7 @@ export function diagnosePools(models: ModelsQuery | undefined): {
       if (!snapshot.readable) {
         let resolved: ModelLike | undefined;
         try {
-          resolved = models.resolve(selector);
+          resolved = resolveSlot(models, selector);
         } catch {
           resolved = undefined;
         }
@@ -2316,7 +2345,7 @@ export function diagnosePools(models: ModelsQuery | undefined): {
       }
       let resolved: ModelLike | undefined;
       try {
-        resolved = models.resolve(selector);
+        resolved = resolveSlot(models, selector);
       } catch {
         resolved = undefined;
       }
@@ -2399,7 +2428,7 @@ function filterAvailable(selectors: string[], models: ModelsQuery | undefined): 
     const selector = selectors[i] as string;
     let resolved: ModelLike | undefined;
     try {
-      resolved = models.resolve(selector);
+      resolved = resolveSlot(models, selector);
     } catch {
       resolved = undefined;
     }
@@ -2422,7 +2451,7 @@ function filterAvailable(selectors: string[], models: ModelsQuery | undefined): 
  */
 function memberIdentity(models: ModelsQuery | undefined, selector: string): string {
   try {
-    const resolved = models?.resolve(selector);
+    const resolved = resolveSlot(models, selector);
     const identity = resolved === undefined ? "" : modelIdentity(resolved);
     return identity.length > 0 ? identity : selector;
   } catch {
@@ -2781,6 +2810,48 @@ function withThinking(selector: string, thinking: string, models: ModelsQuery | 
   }
 }
 
+/**
+ * Children picked from a `:fast` entry, by spawn key: the model each must be
+ * running for the speed to apply. The spawn hook can return only models, so
+ * the child's own `session_start` claims its note here and sets its own tier.
+ * Oldest notes are dropped past the cap, since a refused spawn never claims one.
+ */
+const fastSpawns = new Map<string, string>();
+const MAX_FAST_SPAWNS = 256;
+
+function noteFastSpawn(spawnKey: string, identity: string): void {
+  fastSpawns.set(spawnKey, identity);
+  if (fastSpawns.size > MAX_FAST_SPAWNS) fastSpawns.delete(fastSpawns.keys().next().value as string);
+}
+
+/** The service-tier family a provider's Fast tier belongs to, where OMP has one. */
+function fastFamily(identity: string): "openai" | "anthropic" | undefined {
+  const provider = identityProvider(identity);
+  if (provider === "openai" || provider === "openai-codex") return "openai";
+  return provider === "anthropic" ? "anthropic" : undefined;
+}
+
+/** Turn Fast on in a child session whose pool entry asked for it. */
+function applyFastSpawn(pi: ExtensionApiLike, ctx: ExtensionContextLike): void {
+  const id = ctx.agent?.id;
+  if (typeof id !== "string") return;
+  const expected = fastSpawns.get(id);
+  if (expected === undefined) return;
+  fastSpawns.delete(id);
+  const current = currentModelIdentity(ctx);
+  if (current !== expected) {
+    safeLog(pi, "warn", `[model-pool] ${id} was picked as ${expected} fast but runs ${String(current)}; keeping normal speed`);
+    return;
+  }
+  const family = fastFamily(expected);
+  if (family === undefined || typeof pi.setServiceTier !== "function") {
+    safeLog(pi, "warn", `[model-pool] ${expected} cannot be set to fast on this host; ${id} runs at normal speed`);
+    return;
+  }
+  pi.setServiceTier(family, "priority");
+  safeLog(pi, "info", `[model-pool] ${id} runs ${expected} fast`);
+}
+
 /** Bring config, provider registration and the forwarder's host handles up to date. */
 function prepare(pi: ExtensionApiLike, ctx: ExtensionContextLike): void {
   captureHost(pi, ctx);
@@ -2801,6 +2872,8 @@ function handleBeforeSubagentSpawn(
 ): BeforeSubagentSpawnResult | undefined | Promise<BeforeSubagentSpawnResult | undefined> {
   try {
     prepare(pi, ctx);
+    // A spawn that was refused never claimed its note; this one must not inherit it.
+    if (event.spawnKey !== undefined) fastSpawns.delete(event.spawnKey);
     const patterns = Array.isArray(event.patterns) ? event.patterns : [];
     const selected = parsePoolSelector(patterns[0]);
     if (selected === undefined) return undefined;
@@ -2832,13 +2905,15 @@ function handleBeforeSubagentSpawn(
 
     const result = (pick: { index: number; picked: string } | undefined) => {
       if (pick === undefined) return undefined;
-      const members = fallbackChain(pool, availability.eligible, pick.index, maxFallbacksAtSpawn);
+      const members = fallbackChain(pool.map((slot) => splitSpeed(slot, ctx.models).base), availability.eligible, pick.index, maxFallbacksAtSpawn);
       const ordered = (Array.isArray(members) ? members : [members]).map(slot => withThinking(slot, selected.thinking, ctx.models));
+      const { fast } = splitSpeed(pick.picked, ctx.models);
+      if (fast && event.spawnKey !== undefined) noteFastSpawn(event.spawnKey, memberIdentity(ctx.models, pick.picked));
       for (const fallback of patterns.slice(1)) if (!ordered.includes(fallback)) ordered.push(fallback);
       const note = describePick(selected.name, pick.picked, pick.index, pool.length);
       const key = event.spawnKey ?? (event.parentToolCallId ? `${event.parentToolCallId}:${event.itemIndex ?? 0}` : undefined);
       const role = event.modelRole ? `@${normalizePoolName(event.modelRole)} → ` : "";
-      const selection = `dispatch ${event.agent}${key ? ` (${key})` : ""}: ${role}pool/${selected.name} → ${ordered[0]} (slot ${pick.index + 1} of ${pool.length})`;
+      const selection = `dispatch ${event.agent}${key ? ` (${key})` : ""}: ${role}pool/${selected.name} → ${ordered[0]}${fast ? " fast" : ""} (slot ${pick.index + 1} of ${pool.length})`;
       try {
         pi.appendEntry?.("model-pool-dispatch", { selection });
       } catch (err) {
@@ -2906,7 +2981,11 @@ async function handleSessionStart(
 ): Promise<void> {
   try {
     prepare(pi, ctx);
-    if (ctx.agent?.kind !== "main") return; // A child's model was settled at spawn.
+    if (ctx.agent?.kind !== "main") {
+      // A child's model was settled at spawn; only its speed is set here.
+      applyFastSpawn(pi, ctx);
+      return;
+    }
     noticeUnselectedRolePools(pi, ctx);
 
     const selected = parsePoolSelector(currentModelIdentity(ctx));
@@ -2940,7 +3019,7 @@ async function handleSessionStart(
     // same-role dispatch that arrives while the host call is in flight cannot
     // race the cursor.
     await enqueueRoleTurn(roleKey, () =>
-      runMainSessionRotation(pi, ctx, roleKey, pool.map(slot => withThinking(slot, selected.thinking, ctx.models)), availability.eligible, persistAtStart, stateFileAtStart),
+      runMainSessionRotation(pi, ctx, roleKey, pool.map(slot => withThinking(splitSpeed(slot, ctx.models).base, selected.thinking, ctx.models)), availability.eligible, persistAtStart, stateFileAtStart),
     );
   } catch (err) {
     try {
@@ -3781,24 +3860,25 @@ async function runPoolEditor(pi: ExtensionApiLike, ctx: ExtensionContextLike, in
         notifyUser(ctx, "model-pool: that slot is a fallback list; edit it with /model-pool set", "warning");
         continue;
       }
+      const { base: plainSlot, fast } = splitSpeed(slot, ctx.models);
       let slotModel: ModelLike | undefined;
       try {
-        slotModel = ctx.models?.resolve(slot);
+        slotModel = ctx.models?.resolve(plainSlot);
       } catch {
         slotModel = undefined;
       }
-      const isLiteralId = slotModel !== undefined && slotModel !== null && namesModelLiterally(slot, slotModel);
+      const isLiteralId = slotModel !== undefined && slotModel !== null && namesModelLiterally(plainSlot, slotModel);
       // A slot like `p/b:hi` that resolves to a literal `p/b:high` row carries
       // no effort: edit it against the literal id, so `low` saves `p/b:high:low`.
       const absorbed =
         !isLiteralId &&
         slotModel !== undefined &&
         slotModel !== null &&
-        !slot.includes("@") &&
-        suffixBelongsToLiteralId(ctx.models, slot, slotModel);
+        !plainSlot.includes("@") &&
+        suffixBelongsToLiteralId(ctx.models, plainSlot, slotModel);
       const parsedSlot = absorbed
         ? { base: modelIdentity(slotModel as ModelLike) }
-        : parseSlotEffort(slot, isLiteralId);
+        : parseSlotEffort(plainSlot, isLiteralId);
       const { base, route, level: currentLevel } = parsedSlot as { base: string; route?: string; level?: string };
       let model: ModelLike = slotModel ?? {};
       if (slotModel === undefined || slotModel === null) {
@@ -3814,7 +3894,7 @@ async function runPoolEditor(pi: ExtensionApiLike, ctx: ExtensionContextLike, in
       }
       const level = await chooseThinkingLevel(ctx, model, `Thinking level for ${base}`, currentLevel, true);
       if (level === undefined) continue;
-      const updated = formatSlotWithEffort(base, level.level, route);
+      const updated = `${formatSlotWithEffort(base, level.level, route)}${fast ? FAST_SUFFIX : ""}`;
       if (updated === slot) {
         notifyUser(ctx, `model-pool: slot ${index + 1} is already ${slot}`, "info");
         continue;
@@ -3827,7 +3907,7 @@ async function runPoolEditor(pi: ExtensionApiLike, ctx: ExtensionContextLike, in
       if (targetId.length > 0) {
         let resolvedUpdated: ModelLike | undefined;
         try {
-          resolvedUpdated = ctx.models?.resolve(updated);
+          resolvedUpdated = resolveSlot(ctx.models, updated);
         } catch {
           resolvedUpdated = undefined;
         }
@@ -4015,8 +4095,9 @@ async function runScriptedEdit(
       // Each fallback alternative is resolved on its own, so `p/a:bogus,p/b`
       // is judged by what `p/a:bogus` resolves to, not by `p/b`.
       let invalidToken: string | undefined;
-      for (const alternative of selector.split(",").map((part) => part.trim())) {
-        if (alternative.length === 0) continue;
+      for (const part of selector.split(",").map((entry) => entry.trim())) {
+        if (part.length === 0) continue;
+        const alternative = selector.includes(",") ? part : splitSpeed(part, ctx.models).base;
         let resolved: ModelLike | undefined;
         try {
           resolved = ctx.models?.resolve(alternative);
