@@ -294,10 +294,12 @@ Full capture must contain the prompt marker; disabled capture must omit it.
 This tests neither production retention nor a production deployment.
 
 **Native judge quality** uses the `skill-hints-judge` environment restricted
-to `main`. Set `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_WORKERS_AI_API_TOKEN`
-(Workers AI Read for that account only). Locally use `npm run test:judge`.
-Each full run uses up to 30 Workers AI `clef-flash` requests on the account's
-inference allowance. Only [fixed synthetic cases](test/live/judge-cases.mjs)
+to `main`. Set `LITELLM_API_KEY` to a homelab LiteLLM key limited to the
+`judge-local` model on `/v1/systemone`. Locally use `npm run test:judge`.
+Each full run sends 30 requests to that self-hosted judge (Kev-27B), so it uses
+no provider quota but needs the homelab to be up, and says nothing about the
+hosted judge a user may have configured. The first request can take minutes
+while the model loads. Only [fixed synthetic cases](test/live/judge-cases.mjs)
 and six skill descriptions are used, with the shipped question, picker and
 default thresholds. No user history is uploaded.
 

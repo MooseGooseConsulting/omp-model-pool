@@ -4,10 +4,13 @@ import { DEFAULT_THRESHOLD, DEFAULT_SUBAGENT_THRESHOLD } from "../../packages/sk
 import { candidates, cases, validationCases } from "./judge-cases.mjs";
 import { assessPrimary, assessValidation, categoryOf } from "./judge-metrics.mjs";
 
-const { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_WORKERS_AI_API_TOKEN: token } = process.env;
-if (!/^[a-f0-9]{32}$/i.test(account ?? "") || !token) throw Error("Supply Cloudflare account ID and an inference token");
-const model = "clef-flash";
-const endpoint = `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/@cf/cloudflare/${model}`;
+const { LITELLM_API_KEY: token } = process.env;
+if (!token) throw Error("Supply LITELLM_API_KEY, a homelab LiteLLM key that may use judge-local");
+// The homelab's self-hosted judge role (Kev-27B), so the check spends no provider quota.
+const model = "judge-local";
+const endpoint = "https://llm.moosegoose.xyz/v1/systemone";
+// The first request may have to wake the host and load the model.
+const FIRST_TIMEOUT_MS = 300_000, TIMEOUT_MS = 30_000;
 const latencies = [];
 const primaryRows = [], validationRows = [];
 let primaryErrors = 0, validationErrors = 0;
@@ -24,12 +27,12 @@ for (const [i, { id, prompt, context, subagent, expected }] of [...cases, ...val
   let response;
   try {
     response = await fetch(endpoint, {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(5000),
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(i === 0 ? FIRST_TIMEOUT_MS : TIMEOUT_MS),
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ model, ...request }),
     });
     if (!response.ok) throw Error("judge unavailable");
-    const { result } = await response.json();
+    const result = await response.json();
     const answer = result?.answers?.skill;
     const values = Object.keys(request.questions.skill.criteria).map(key => answer?.probabilities?.[key]);
     if (result?.model !== model || answer?.type !== "choice" ||
